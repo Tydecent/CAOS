@@ -1,0 +1,276 @@
+# 部署与日常操作
+
+## 烧录
+
+> **警告：写错设备会覆盖该磁盘上的数据。** 擦除模式会重写整盘；烧录前用 `lsblk` 核对设备名、容量和型号，并备份证书数据。
+
+镜像大小约 321 MiB。烧录命令要求传入**整盘设备**，不要指定 `/dev/sdX1` 这类分区：
+
+```bash
+lsblk -o NAME,SIZE,MODEL,TRAN
+sudo ./manage.sh flash /dev/sdX                          # 交互模式
+sudo ./manage.sh flash /dev/sdX --image out.img --erase --yes   # 非交互
+sudo ./manage.sh flash /dev/sdX --keep                   # 只更新系统分区
+sudo ./manage.sh flash /dev/sdX --dry-run                # 只打印 dd 命令
+```
+
+默认使用 `output/images/sdcard.img`，可用 `--image PATH` 指定其他镜像。检测到已有 `CAOSDATA` 证书数据分区时，会询问保留、擦除或取消（`--keep`/`--erase` 可跳过交互）：
+
+- **保留**：只更新 ESP 和根文件系统，GPT 与 CAOSDATA 不会被写入；
+- **擦除**：重写整盘并清空 CAOSDATA。
+
+命令还会要求再次输入目标设备路径确认（`--yes` 跳过；非交互模式必须显式提供 `--keep|--erase` 与 `--yes`）。烧录后安全弹出介质再拔出。
+
+### 启动要求
+
+- 仅支持 **x86_64 UEFI**：目标机需关闭 Legacy/CSM（或设置 UEFI-only），从这张 GPT 介质的 ESP 启动。
+- 固件应识别标准可移动介质路径 `\EFI\BOOT\BOOTX64.EFI`；不同厂商固件通常在启动菜单中显示为 `UEFI: <介质名>`，若默认启动顺序没有选中它，在一次性 Boot Menu 中手工选择或加入启动顺序。
+- **UEFI Secure Boot 未签名**：测试/部署时需在固件中关闭 Secure Boot，或自行完成签名与密钥管理（已知限制，见 [design.md](design.md#已知限制)）。
+- 镜像没有 BIOS、PXE 或网络启动路径。
+
+## 首次启动
+
+### Console 选择
+
+GRUB 菜单提供两个入口（`timeout=10`）：
+
+| 菜单项 | 内核 console | 用途 |
+| --- | --- | --- |
+| `CAOS - Local Console` | `console=tty0` | 本地屏幕（UEFI GOP framebuffer + fbcon） |
+| `CAOS - Serial Console (115200)` | `console=ttyS0,115200` | 串口终端 |
+
+启动日志与 LUKS 口令提示出现在**所选入口的 console** 上；请在对应终端输入首次解锁口令。登录 getty 在 `tty1` 与 `ttyS0` 上都常驻，进入系统后两者均可操作。
+
+串口参数：**115200 8N1**，无流控，vt100。Linux 主机上可使用：
+
+```bash
+# 例：USB 串口适配器
+sudo picocom -b 115200 /dev/ttyUSB0
+# 或
+sudo screen /dev/ttyUSB0 115200
+```
+
+### 首次格式化 CAOSDATA
+
+p3 在镜像中是空分区。首次启动时 `/etc/init.d/S10caos-data` 检测到没有 LUKS header，会在 console 上打印指引并继续启动（不会自动格式化，避免误毁数据）：
+
+```text
+CAOS[data]: CAOSDATA at /dev/sda3 is not LUKS2-formatted yet.
+CAOS[data]: The image intentionally ships an empty partition. ...
+CAOS[data]:   cryptsetup luksFormat --type luks2 --label CAOSDATA /dev/sda3
+CAOS[data]:   cryptsetup luksOpen /dev/sda3 caos-data
+CAOS[data]:   mkfs.ext4 -L CAOS-DATA /dev/mapper/caos-data
+CAOS[data]:   cryptsetup close caos-data
+CAOS[data]:   reboot
+```
+
+先确认 p3 设备名（依硬件为 `/dev/sda3`、`/dev/mmcblk0p3`、`/dev/nvme0n1p3` 等）：
+
+```bash
+# 已登录 root console 后
+blkid -L CAOSDATA 2>/dev/null || true
+blkid -t PARTLABEL=CAOSDATA -o device
+lsblk
+```
+
+首次格式化（**会擦除 p3 全部内容**，先确认设备名）：
+
+```bash
+# 把 /dev/sdX3 替换成上面确认的 CAOSDATA 分区
+cryptsetup luksFormat --type luks2 --label CAOSDATA /dev/sdX3
+cryptsetup luksOpen /dev/sdX3 caos-data
+dmsetup mknodes                     # 镜像无 udev；重建 /dev/mapper 便捷链接
+mkfs.ext4 -L CAOS-DATA /dev/mapper/caos-data
+cryptsetup close caos-data
+reboot
+```
+
+重启后 S10 会提示输入 LUKS passphrase，打开映射器并挂载 `/mnt/ca-data`，然后执行：
+
+```text
+chown caos:caos /mnt/ca-data
+chmod 0700 /mnt/ca-data
+```
+
+如果 `luksFormat` 已完成但还没有 ext4，S10 会提示执行 `mkfs.ext4`，仍然不会自动格式化。镜像使用 devtmpfs 而没有 udev，`cryptsetup` 打开映射后 S10 会调用 `dmsetup mknodes`；如果 `/dev/mapper/caos-data` 仍不存在，会按 sysfs 中的 dm 名称回退到 `/dev/dm-N`。格式化并重启后，**每次启动**都会在 getty 出现前要求输入 LUKS passphrase；这是有意设计，系统没有网络远程解锁路径。
+
+### 备份 LUKS header
+
+在任意可信主机上把 p3 设备/镜像接入后执行；**不要和 CA 数据放在同一介质**：
+
+```bash
+cryptsetup luksHeaderBackup /dev/sdX3 \
+  --header-backup-file caosdata-luks-header-$(date +%Y%m%d).img
+chmod 0600 caosdata-luks-header-*.img
+```
+
+LUKS header 损坏或丢失时，单独的 passphrase 无法恢复数据。之后增加/删除 key slot 都会改变 header，应重新备份。不要把 header 备份与 LUKS passphrase 一起存放。
+
+### 初始化 CA
+
+root 登录后切换到专用的 `caos` 用户（该用户没有可直接登录的密码）：
+
+```bash
+su -l -s /bin/sh caos
+caos-ca init
+```
+
+`init` 会交互式要求输入并确认根 CA 私钥口令（至少 12 个字符），然后：
+
+1. 用 CSPRNG 生成根 CA 和中间 CA 的 P-256 密钥对；
+2. 根 CA 自签名，中间 CA 由根 CA 签发；
+3. 用 Argon2id（64 MiB、3 iterations、1 lane）派生密钥，ChaCha20-Poly1305 加密根私钥；
+4. 将根私钥密文、中间 CA 证书/私钥、元数据与吊销列表写入 `/mnt/ca-data/db/`；
+5. 创建 `/mnt/ca-data/audit/audit.jsonl` 并写入 genesis 之后的 `init` 记录。
+
+成功后终端会打印根/中间序列号、证书和密钥路径。建议立刻执行 `caos-ca verify`。
+
+#### 口令管理建议
+
+- **LUKS passphrase 与根 CA 密钥口令必须不同。**
+- 根 CA 口令使用高熵短语（建议 6 个以上随机词或 20+ 随机字符），只保存在离线位置（纸质密封、密码保险柜、离线密码管理器），不要写进数据分区、镜像、shell 历史或本仓库。
+- 中间 CA 私钥只在已解锁的 LUKS2 数据分区中；设备关机后数据分区处于加密状态。
+- 把**加密后的 `root-ca.key.enc`、`root-ca.crt`、`intermediate-ca.crt` 和 LUKS header 备份**分别保存到离线介质。根私钥密文与口令分开保管。
+- 本工具不做口令托管：忘记根 CA 口令 = 无法解开归档的根私钥；忘记 LUKS passphrase 且 header/密钥丢失 = CA 数据不可恢复。
+
+## 日常操作
+
+所有日常命令都以 `caos` 用户执行：
+
+```bash
+# 从 root console
+su -l -s /bin/sh caos
+
+# 工具默认读取 /etc/caos-ca/config.toml
+caos-ca --help
+
+# 查看版本（-V 与 --version 等价，不需要可读的数据分区或配置文件）
+caos-ca -V
+```
+
+`-V`/`--version` 输出构建身份，格式为 `<Git Tag> Commit <7 位提交哈希> (<构建时间>)`：
+
+```text
+caos-ca v0.1.0 Commit c33f14a (2026-11-03T15:17:31Z)
+```
+
+- 构建时 `HEAD` 上有 Git tag 才输出 tag，否则整段省略；
+- 源码树没有 Git 元数据（例如从导出源码包构建）时省略 `Commit <hash>`；
+- 构建时间始终输出，为 `build.rs` 记录的 UTC 时间（RFC 3339）。
+
+### 数据目录契约（固定）
+
+```
+/mnt/ca-data/db/
+├── root-ca.crt                     # 根 CA 证书
+├── root-ca.key.enc                 # 根私钥（Argon2id + ChaCha20-Poly1305，0600）
+├── intermediate-ca.crt             # 中间 CA 证书
+├── intermediate-ca.key             # 中间私钥（LUKS2 内，0600，明文 PEM）
+├── metadata.json                   # CA/签发记录（0600）
+├── revoked.json                    # 吊销列表（0600）
+├── integrity.json                  # CA 文件 SHA-256 完整性清单（0600）
+└── issued/
+    ├── <32-hex-serial>.crt
+    └── <32-hex-serial>.key
+/mnt/ca-data/audit/audit.jsonl      # append-only JSONL 审计日志（0600）
+/etc/caos-ca/config.toml            # 只读配置（0444）
+/run/caos-ca/                       # tmpfs：锁文件与启动校验日志
+```
+
+### 签发
+
+```bash
+caos-ca issue --cn server.example --san server.example --san 192.0.2.10
+```
+
+输出示例：
+
+```text
+Certificate issued.
+  serial:       1d7f6fffa85b6370d3f51c16f95fbed2
+  expires:      2027-10-31T06:19:12.516335279Z
+  certificate:  /mnt/ca-data/db/issued/1d7f6fffa85b6370d3f51c16f95fbed2.crt
+  private key:  /mnt/ca-data/db/issued/1d7f6fffa85b6370d3f51c16f95fbed2.key
+```
+
+- `--san` 可重复，支持 DNS 名称或 IP 地址；没有 `--san` 时只写 CN，没有 SAN 扩展。给现代 TLS 客户端使用时应显式提供 `--san`。
+- 每次签发都生成新的 P-256 密钥对（中间 CA 只负责签名）。
+- 终端证书有效期 365 天，且不会超过中间 CA 的到期时间。
+- 序列号是 `ring::SystemRandom` 生成的 128-bit 随机正整数；拒绝自增、时间戳等可预测来源，并在签发前对全部已知序列号查重。
+- 证书/私钥文件权限分别为 `0644`/`0600`。
+
+### 列表
+
+```bash
+caos-ca list
+```
+
+```text
+SERIAL                           COMMON NAME                              EXPIRES (UTC)              STATUS
+1d7f6fffa85b6370d3f51c16f95fbed2 server.example                           2027-10-31T06:19:12.516335279Z active
+308959eaff31ecf7493ca152e2eef708 client.example                           2027-10-31T06:19:12.517215087Z expired
+```
+
+状态取值：`active`（未吊销且未到期）、`expired`（未吊销但已到期）、`revoked`（在 `revoked.json` 中）。
+
+### 吊销
+
+```bash
+caos-ca revoke --serial 1d7f6fffa85b6370d3f51c16f95fbed2
+```
+
+输出：
+
+```text
+Certificate revoked.
+  serial:      1d7f6fffa85b6370d3f51c16f95fbed2
+  revoked at:  2026-10-31T06:19:15.571897253Z
+```
+
+- 序列号可带 `0x` 前缀或冒号，内部规范化为 32 位小写十六进制。
+- 证书和私钥文件会保留以便审计；`revoked.json` 更新后 `list` 显示 `revoked`，再次吊销会报错。
+- 本实现没有生成 X.509 CRL/PKCS#7，而是维护 JSON 吊销列表（范围限制见 [design.md](design.md#已知限制)）。
+
+### 校验
+
+```bash
+caos-ca verify
+```
+
+输出示例：
+
+```text
+Verification successful.
+  system time:          2026-10-31T06:19:15.572862813Z
+  root CA:              CN=CAOS Test CA Root CA, O=CAOS, OU=Air-Gapped Certificate Authority
+  intermediate CA:      CN=CAOS Test CA Issuing CA, O=CAOS, OU=Air-Gapped Certificate Authority
+  issued certificates:  2
+  revoked certificates: 1
+  audit entries:        4
+  audit chain:          intact (audit file /mnt/ca-data/audit/audit.jsonl)
+```
+
+`verify` 实际检查：
+
+- 系统时钟不早于二进制编译期时间，且不处于不合理的远期；
+- `integrity.json` 中根/中间证书、根密钥密文、中间私钥、元数据、吊销列表的 SHA-256 和大小；
+- 根证书自签名；中间证书由根证书签名；根/中间均为 CA；证书时间有效；
+- 中间私钥与中间证书公钥匹配；
+- 每个已签发证书的 SHA-256、序列号、由中间 CA 签名、未过期、私钥匹配、权限受限；
+- 吊销列表只引用已签发序列号且无重复；
+- 私有文件权限无 group/other 访问；
+- 审计 JSONL 的 SHA-256 链、`time_source=system_clock`、时间戳有序且不在未来。
+
+任何一步失败都会输出非零退出码，并在 `caos-ca: error:` 后给出具体原因。校验项的完整语义与安全边界见 [security-model.md](security-model.md)。
+
+## 配置文件
+
+`/etc/caos-ca/config.toml`（镜像中 `0444`）：
+
+```toml
+ca_name = "CAOS"
+data_dir = "/mnt/ca-data"
+runtime_dir = "/run/caos-ca"
+```
+
+`runtime_dir` 可省略，默认即 `/run/caos-ca`。配置由 `caos-ca --config <path>` 覆盖（开发/测试用），生产默认路径固定为 `/etc/caos-ca/config.toml`。
