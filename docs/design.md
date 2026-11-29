@@ -11,6 +11,7 @@
 | p1 | `CAOSBOOT`，FAT32 ESP | 64 MiB | `\EFI\BOOT\BOOTX64.EFI`、`\EFI\BOOT\grub.cfg`、`\zImage` |
 | p2 | `CAOSROOT`，squashfs | 128 MiB | 只读根文件系统 |
 | p3 | `CAOSDATA`，初始为空 | 128 MiB | 构建时留空，首次启动手工 LUKS2 格式化 |
+| p4 | `CAOSCERTS`，FAT32 | 64 MiB | 构建时为空，导出公开证书用（普通数据分区，非 ESP） |
 
 启动链：UEFI 固件通过可移动介质默认路径 `\EFI\BOOT\BOOTX64.EFI` 启动 GRUB；GRUB 用嵌入脚本按 FAT 卷标 `CAOSBOOT` 找到 ESP，再执行 `/EFI/BOOT/grub.cfg`。内核在 ESP 根目录，由 GRUB 的 `linux` 命令通过 Linux boot protocol 装载（不需要把 `bzImage` 当作 EFI 可执行文件启动）。
 
@@ -26,6 +27,8 @@ console=ttyS0,115200 root=PARTLABEL=CAOSROOT rootfstype=squashfs ro rootwait
 
 p3 在镜像构建阶段不运行 `luksFormat`，`S10caos-data` 也不会自动格式化；LUKS header 与 CA 私钥都不在 `sdcard.img` 中。`S10caos-data` 依靠 GPT 标签 `CAOSDATA` 定位 p3。
 
+p4 `CAOSCERTS` 是普通 Linux 文件系统类型的数据分区（`0FC63DAF-...`），不是 EFI System Partition，固件不会把它当作启动路径。构建阶段用 `mkfs.vfat -F 32 -n CAOSCERTS` 生成 64 MiB 空 FAT32 卷，GPT 名称与 FAT 卷标都为 `CAOSCERTS`。镜像中不放入任何 CA 私钥或证书；p4 只作为运行时导出公开证书的交换区。系统不自动挂载 p4，操作员按 [operations.md](operations.md#证书导出分区caoscerts) 手动挂载。
+
 ## Buildroot 定制要点
 
 - `BR2_EXTERNAL=caos-buildroot`；Buildroot 源码树零修改，下载目录 `BR2_DL_DIR` 与输出 `O=output/` 都指向项目内。
@@ -36,8 +39,9 @@ p3 在镜像构建阶段不运行 `luksFormat`，`S10caos-data` 也不会自动�
   - `S10caos-data`：定位 LUKS2 分区、交互解锁、挂载 ext4、`chown caos:caos`、console 引导首次格式化；
   - `S20caos-ca`：创建 `/run/caos-ca`，以 `caos` 用户执行启动前 `caos-ca verify`；未初始化或数据未挂载时只打印指引，不阻塞启动。
 - 没有常驻 daemon：`caos-ca` 是手动 CLI，`S20caos-ca` 的职责只是启动前校验并退出。
-- `genimage.cfg` 只生成标准 GPT（`partition-table-type = "gpt"`），GPT 名称提供 `CAOSROOT`/`CAOSDATA` 定位依据。
-- `board/caos/validate-image.py` 独立解析 GPT 头、主/备份分区数组、保护性 MBR、ESP FAT 标签和 CAOSDATA 空白状态，由 `manage.sh verify` 调用（复验方法见 [verification.md](verification.md)）。
+- `genimage.cfg` 只生成标准 GPT（`partition-table-type = "gpt"`），GPT 名称提供 `CAOSROOT`/`CAOSDATA`/`CAOSCERTS` 定位依据，p4 使用 Linux 数据分区类型。
+- `post-image.sh` 生成两个 FAT32 卷：ESP `boot.vfat` 与空的 `certs.vfat`（卷标 `CAOSCERTS`）；两者都在 genimage 运行前准备好。
+- `board/caos/validate-image.py` 独立解析 GPT 头、主/备份分区数组、保护性 MBR、ESP 与 CAOSCERTS 的 FAT32 标签/大小、CAOSCERTS 空白状态和 CAOSDATA 空白状态，由 `manage.sh verify` 调用（复验方法见 [verification.md](verification.md)）。
 - `BR2_GLOBAL_PATCH_DIR=board/caos/patches`：目前只有一个 musl 补丁（见下节），补丁留在外部树内，Buildroot 源码树依旧零修改。
 
 ## musl `nscd_query` 补丁（ENOSYS 问题）
@@ -77,6 +81,8 @@ board/caos/patches/musl/0001-nscd_query-treat-ENOSYS-as-no-nscd.patch
 11. **根私钥存档格式为本项目自定义的加密封装。** 要恢复根私钥必须实现对应解封逻辑或用同样参数自行解密；当前 CLI 没有提供命令。
 12. **没有做过性能/并发压力测试。** 审计追加前会全量校验链，超大日志下签发/吊销会变慢。
 13. **初始化/签发/吊销不是跨文件事务。** 磁盘写满、断电或权限错误发生在多文件更新之间时，可能留下部分已写文件或清单/审计不一致；`verify` 会检测出来，但恢复通常需要人工清理/恢复备份。
+14. **旧介质不会自动获得 `CAOSCERTS`。** `flash --keep` 只重写 CAOSBOOT/CAOSROOT，保持原 GPT 不变，因此 3 分区介质升级后仍没有 p4。需要新分区时必须备份 CAOSDATA、用 `--erase` 整盘重写，再恢复数据；p3 的偏移和大小在新布局中未变，可原样备份/恢复 LUKS 容器（步骤见 [operations.md](operations.md#旧介质升级与-caoscerts)）。
+15. **`CAOSCERTS` 未加密。** FAT32 不提供访问控制或审计，只适合存放公开证书；不要在该分区保存私钥、口令或未公开材料。
 
 ## 后续加固方向（未实现）
 

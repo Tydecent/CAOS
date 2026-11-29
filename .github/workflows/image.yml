@@ -5,8 +5,8 @@
 #   build    Stage 1  Rust 静态二进制 → rootfs overlay
 #            Stage 2  Buildroot caos_defconfig
 #            Stage 3  Buildroot 构建（长阶段）
-#   verify   Stage 4  GPT/ESP/内核策略/rootfs 验收（validate-image.py 等）
-#   package  Stage 5  产物清点与打包（镜像四件套 + SHA256SUMS + build-info）
+#   verify   Stage 4  GPT/ESP/CAOSCERTS/内核策略/rootfs 验收（validate-image.py 等）
+#   package  Stage 5  产物清点与打包（镜像产物 + SHA256SUMS + build-info）
 #
 # 编译缓存（README 2.5）分两层：
 #   1. rust-cache   caos-ca/target（cargo 编译产物，由 Swatinem/rust-cache 管理）
@@ -276,7 +276,7 @@ jobs:
       - name: Verify image
         run: ./manage.sh verify
 
-      # 打包：镜像四件套 + SHA256SUMS + build-info.json + 验收摘要 → dist/
+      # 打包：镜像产物 + SHA256SUMS + build-info.json + 验收摘要 → dist/
       - name: Package
         run: ./manage.sh package --out dist
 
@@ -305,6 +305,7 @@ jobs:
           path: |
             output/images/sdcard.img
             output/images/boot.vfat
+            output/images/certs.vfat
             output/images/rootfs.squashfs
             output/images/bzImage
             dist/

@@ -3,7 +3,7 @@
 # 用法: ./manage.sh flash DEVICE [--image PATH] [--keep|--erase] [--yes] [--dry-run]
 #
 # 安全检查（一项不可少）:
-#   root 权限、整盘设备（TYPE=disk）、未挂载、镜像存在且 >= 193 MiB、
+#   root 权限、整盘设备（TYPE=disk）、未挂载、镜像存在且 >= 385 MiB、
 #   工具齐全、检测 CAOSDATA 后选择保留/擦除、输入设备路径二次确认。
 # 非交互（非 TTY）模式必须显式指定 --keep 或 --erase 和 --yes。
 
@@ -16,7 +16,7 @@ cmd_flash_usage() {
 参数:
   DEVICE       目标整盘设备（如 /dev/sdX；不能是分区）
   --image P    镜像路径（默认 <output>/images/sdcard.img）
-  --keep       保留 CAOSDATA，只更新 CAOSBOOT/CAOSROOT
+  --keep       保留 CAOSDATA，只更新 CAOSBOOT/CAOSROOT（不改 GPT）
   --erase      重写整盘并清空 CAOSDATA
   --yes        跳过交互确认（非交互模式必填）
   --dry-run    只打印将执行的 dd 命令，不写入
@@ -74,14 +74,15 @@ cmd_flash() {
     [ -f "$IMAGE_PATH" ] || die 1 "镜像不存在: $IMAGE_PATH（可先运行 ./manage.sh build，或用 --image 指定）"
     local image_bytes min_bytes
     image_bytes="$(stat -c '%s' -- "$IMAGE_PATH")"
-    min_bytes=$((193 * 1024 * 1024))
-    [ "$image_bytes" -ge "$min_bytes" ] || die 1 "镜像小于预期分区布局（>= 193 MiB），拒绝烧录: $IMAGE_PATH"
+    min_bytes=$((385 * 1024 * 1024))
+    [ "$image_bytes" -ge "$min_bytes" ] || die 1 "镜像小于预期分区布局（>= 385 MiB），拒绝烧录: $IMAGE_PATH"
 
-    # ---- CAOSDATA 处理策略 ----
-    local boot_part root_part data_part action
+    # ---- 分区处理策略 ----
+    local boot_part root_part data_part certs_part action
     boot_part="$(find_partition_by_label "$device" CAOSBOOT)"
     root_part="$(find_partition_by_label "$device" CAOSROOT)"
     data_part="$(find_partition_by_label "$device" CAOSDATA)"
+    certs_part="$(find_partition_by_label "$device" CAOSCERTS)"
 
     if [ -n "$data_part" ]; then
         log "[CAOS][flash] 检测到证书数据分区: $data_part"
@@ -109,6 +110,16 @@ cmd_flash() {
     else
         log "[CAOS][flash] 未检测到 CAOSDATA 分区，将写入完整镜像。"
         action=erase
+    fi
+
+    if [ "$action" = "keep" ]; then
+        if [ -z "$certs_part" ]; then
+            log "[CAOS][flash] 注意: 目标盘没有 CAOSCERTS 分区（旧 3 分区布局）。"
+            log "[CAOS][flash] --keep 不修改 GPT，本次只更新 CAOSBOOT/CAOSROOT；CAOSCERTS 不会出现。"
+            log "[CAOS][flash] 需要该分区时，请先备份 CAOSDATA，再用 --erase 全盘重写并恢复（见 docs/operations.md）。"
+        else
+            log "[CAOS][flash] 保留 CAOSCERTS 分区（$certs_part），不写入该分区。"
+        fi
     fi
 
     # ---- 二次确认 ----

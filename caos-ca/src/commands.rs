@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::OnceLock;
 
 use time::OffsetDateTime;
@@ -10,6 +11,7 @@ use crate::clock::{ensure_reasonable_clock, format_timestamp, now_utc, parse_tim
 use crate::config::Config;
 use crate::crypto::prompt_new_root_passphrase;
 use crate::error::{Error, Result};
+use crate::export::{export_certificate, CertificateStatus};
 use crate::store::{self, RuntimeLock};
 use crate::util::normalize_serial;
 use crate::verify;
@@ -21,6 +23,10 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Issue { cn, sans } => issue(&config, &cn, &sans),
         Command::List => list(&config),
         Command::Revoke { serial } => revoke(&config, &serial),
+        Command::Export {
+            serial,
+            destination,
+        } => export(&config, &serial, &destination),
         Command::Verify => run_verify(&config),
     }
 }
@@ -179,6 +185,37 @@ fn revoke(config: &Config, serial: &str) -> Result<()> {
     println!("Certificate revoked.");
     println!("  serial:      {serial}");
     println!("  revoked at:  {}", format_timestamp(now)?);
+    Ok(())
+}
+
+fn export(config: &Config, serial: &str, destination: &Path) -> Result<()> {
+    let _lock = RuntimeLock::acquire(config, false)?;
+    let now = now_utc()?;
+    let outcome = export_certificate(config, serial, destination, now)?;
+
+    println!("Certificate exported.");
+    println!("  serial:       {}", outcome.serial);
+    println!("  status:       {}", outcome.status);
+    println!("  expires:      {}", outcome.not_after);
+    println!("  certificate:  {}", outcome.certificate.display());
+    match outcome.status {
+        CertificateStatus::Revoked => {
+            let revoked_at = outcome.revoked_at.as_deref().unwrap_or("an unknown time");
+            println!(
+                "  warning:      revoked at {revoked_at}; the exported file is not proof of validity."
+            );
+        }
+        CertificateStatus::Expired => {
+            println!(
+                "  warning:      expired at {}; do not treat the exported file as a currently valid credential.",
+                outcome.not_after
+            );
+        }
+        CertificateStatus::Active => {}
+    }
+    println!();
+    println!("Only the public certificate is exported; the private key stays in the CA database.");
+    println!("Use `caos-ca verify` and the revocation list to assess current validity.");
     Ok(())
 }
 

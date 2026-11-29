@@ -38,7 +38,7 @@ Buildroot 会自行构建 host 工具（host-genimage、host-mtools、host-dosfs
 ./manage.sh doctor              # 环境体检：工具链、Rust target、Buildroot 树
 ./manage.sh build -j 8          # 构建（Stage 1-3/5）
 ./manage.sh verify              # 验收（Stage 4，只读，可单独反复执行）
-./manage.sh package             # 打包 dist/（镜像四件套 + SHA256SUMS + build-info）
+./manage.sh package             # 打包 dist/（镜像产物 + SHA256SUMS + build-info）
 ```
 
 全部配置走 CLI 参数（`--help` 查看完整清单）：
@@ -70,11 +70,12 @@ Buildroot 会自行构建 host 工具（host-genimage、host-mtools、host-dosfs
 output/images/bzImage                        # 内核
 output/images/efi-part/EFI/BOOT/bootx64.efi  # Buildroot GRUB EFI 应用
 output/images/boot.vfat                      # p1 的 FAT32 ESP
+output/images/certs.vfat                     # p4 的空 FAT32 CAOSCERTS 卷
 output/images/rootfs.squashfs                # p2 的只读根文件系统
 output/images/sdcard.img                     # 完整可烧录 GPT 镜像
 ```
 
-`boot.vfat` 由 `mkfs.vfat` + `mcopy` 生成，包含 `\EFI\BOOT\BOOTX64.EFI`、`\EFI\BOOT\grub.cfg` 和 `\zImage`；`sdcard.img` 由 `genimage` 以 `partition-table-type = "gpt"` 生成。整个过程不需要 loop mount、mount 或 root 权限。
+`boot.vfat` 由 `mkfs.vfat` + `mcopy` 生成，包含 `\EFI\BOOT\BOOTX64.EFI`、`\EFI\BOOT\grub.cfg` 和 `\zImage`；`certs.vfat` 由 `mkfs.vfat -F 32 -n CAOSCERTS` 生成，构建时为空。`sdcard.img` 由 `genimage` 以 `partition-table-type = "gpt"` 生成，按 CAOSBOOT/CAOSROOT/CAOSDATA/CAOSCERTS 顺序写入四个分区；整个过程不需要 loop mount、mount 或 root 权限。
 
 镜像内 `/usr/bin/caos-ca` 由 Buildroot fakeroot 阶段记录为 `root:root 0755`；构建主机上的 overlay 源文件保留构建用户的属主，这是无 root 构建的正常行为，最终 squashfs 中为 root。
 

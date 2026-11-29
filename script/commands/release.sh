@@ -10,7 +10,7 @@ cmd_release_usage() {
 用法: ./manage.sh release [--tag vX.Y.Z] [--yes] [--out DIR] [--dry-run]
 
 流程:
-  1. 执行 package（镜像四件套 + SHA256SUMS + build-info → dist/）
+  1. 执行 package（镜像产物 + SHA256SUMS + build-info → dist/）
   2. 在 --out 目录生成 RELEASE_NOTES.md 骨架
   3. 若指定 --tag：默认 dry-run 只打印 `git tag <tag>`；
      --tag + --yes 才真正创建本地 tag（不 push）

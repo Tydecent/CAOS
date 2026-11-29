@@ -6,6 +6,7 @@ mod commands;
 mod config;
 mod crypto;
 mod error;
+mod export;
 mod secure;
 mod store;
 mod util;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# commands/package.sh — 打包镜像四件套 + SHA256SUMS + build-info + 验收摘要。
+# commands/package.sh — 打包镜像产物 + SHA256SUMS + build-info + 验收摘要。
 # 用法: ./manage.sh package [--out DIR] [--dry-run]
 # 依赖 build 的产物与 output/.state/{build-info.json,config.env}。
 
@@ -12,7 +12,7 @@ cmd_package_usage() {
   --dry-run   只打印将生成的文件，不实际打包
 
 产物: <out>/caos-<version>-<os>-<arch>.tar.gz
-  images/{sdcard.img,boot.vfat,rootfs.squashfs,bzImage}
+  images/{sdcard.img,boot.vfat,certs.vfat,rootfs.squashfs,bzImage}
   SHA256SUMS、build-info.json、verification/summary.txt
 同时把 SHA256SUMS 写到 <out>/ 下，便于单独上传。
 EOF
@@ -39,11 +39,11 @@ cmd_package() {
     need sha256sum "生成 SHA256SUMS"
     need tar "打包"
 
-    local images=(sdcard.img boot.vfat rootfs.squashfs bzImage) img missing=0
+    local images=(sdcard.img boot.vfat certs.vfat rootfs.squashfs bzImage) img missing=0
     for img in "${images[@]}"; do
         [ -s "$OUTPUT_DIR/images/$img" ] || { log "[CAOS] 缺少镜像: output/images/$img"; missing=1; }
     done
-    [ "$missing" -eq 0 ] || die 3 "镜像四件套不完整，先运行 ./manage.sh build"
+    [ "$missing" -eq 0 ] || die 3 "镜像产物不完整，先运行 ./manage.sh build"
 
     local version os arch pkg_name pkg_path staging
     version="$({ sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$STATE_DIR/build-info.json" || true; } | head -1)"
@@ -78,7 +78,7 @@ cmd_package() {
         log "[CAOS] WARNING: verification/summary.txt 缺失（尚未跑 ./manage.sh verify），包内将不含验收摘要"
     fi
 
-    (cd -- "$staging" && sha256sum images/sdcard.img images/boot.vfat images/rootfs.squashfs images/bzImage >SHA256SUMS)
+    (cd -- "$staging" && sha256sum images/sdcard.img images/boot.vfat images/certs.vfat images/rootfs.squashfs images/bzImage >SHA256SUMS)
     cp -- "$staging/SHA256SUMS" "$out_dir/SHA256SUMS"
 
     tar -czf "$pkg_path" -C "$staging" .

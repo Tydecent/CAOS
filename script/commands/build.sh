@@ -37,7 +37,7 @@ build_preflight() {
     need nproc "并行度"
     need musl-gcc "编译 ring（x86_64-unknown-linux-musl）"
     need unsquashfs "rootfs 验收"
-    need python3 "validate-image.py（GPT/ESP 校验）"
+    need python3 "validate-image.py（GPT/ESP/CAOSCERTS 校验）"
     [ -d "$BUILDROOT_PATH" ] || die 3 "Buildroot 源码树不存在: $BUILDROOT_PATH（用 --buildroot 指定）"
     [ -f "$BUILDROOT_PATH/Makefile" ] || die 3 "$BUILDROOT_PATH 不是 Buildroot 树（缺 Makefile）"
     [ -d "$BR2_EXTERNAL_DIR" ] || die 3 "BR2_EXTERNAL 树缺失: $BR2_EXTERNAL_DIR"

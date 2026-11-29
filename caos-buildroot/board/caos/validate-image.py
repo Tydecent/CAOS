@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Validate the CAOS disk image's pure-GPT/UEFI-ESP contract.
+"""Validate the CAOS disk image's pure-GPT/UEFI-ESP layout.
 
-Usage: validate-image.py <sdcard.img> <boot.vfat>
+Usage: validate-image.py <sdcard.img> <boot.vfat> <certs.vfat>
 
 This intentionally checks the on-disk structures rather than trusting the
 genimage configuration.  It rejects a hybrid MBR, BIOS boot code, a missing
 GPT backup header, non-ESP CAOSBOOT, wrong partition names/sizes, legacy GPT
-bootable attributes, a non-FAT32 ESP, or a data partition with contents.
+bootable attributes, a non-FAT32 ESP, a data partition with contents, or a
+CAOSCERTS partition that is not an empty FAT32 volume with the expected label.
 """
 
 from __future__ import annotations
@@ -151,58 +152,116 @@ def validate_mbr(blob: bytes) -> None:
         fail("protective MBR entry does not start at LBA 1")
 
 
-def validate_vfat_data(data: bytes, source: str) -> None:
+def validate_vfat_data(
+    data: bytes, source: str, expected_label: str, expected_size: int
+) -> None:
     if len(data) < SECTOR:
-        fail(f"ESP is too small: {source}")
+        fail(f"{source} is too small to contain a FAT boot sector")
     if data[510:512] != b"\x55\xaa":
-        fail("ESP FAT boot sector signature is missing")
+        fail(f"{source} FAT boot sector signature is missing")
     if struct.unpack_from("<H", data, 11)[0] != SECTOR:
-        fail("ESP does not use 512-byte FAT sectors")
+        fail(f"{source} does not use 512-byte FAT sectors")
     if struct.unpack_from("<H", data, 17)[0] != 0:
-        fail("ESP is not FAT32 (non-zero FAT12/16 root entry count)")
+        fail(f"{source} is not FAT32 (non-zero FAT12/16 root entry count)")
     if data[82:90] != b"FAT32   ":
-        fail(f"ESP filesystem type is not FAT32: {data[82:90]!r}")
+        fail(f"{source} filesystem type is not FAT32: {data[82:90]!r}")
     label = data[71:82].decode("ascii", errors="strict").rstrip(" \0")
-    if label != "CAOSBOOT":
-        fail(f"ESP FAT label is {label!r}, expected 'CAOSBOOT'")
-    if len(data) != 64 * MIB:
-        fail(f"ESP image is {len(data)} bytes, expected {64 * MIB}")
+    if label != expected_label:
+        fail(f"{source} FAT label is {label!r}, expected {expected_label!r}")
+    if len(data) != expected_size:
+        fail(
+            f"{source} is {len(data)} bytes, expected {expected_size} "
+            f"({expected_size // MIB} MiB)"
+        )
 
 
-def validate_vfat(path: Path) -> None:
-    data = path.read_bytes()
-    validate_vfat_data(data, str(path))
+def validate_fat32_root_is_empty(data: bytes, source: str) -> None:
+    """Reject any file or directory in the FAT32 root directory.
+
+    A freshly formatted volume contains only its volume-label entry followed by
+    the 0x00 end marker.  LFN entries or any other non-label entry mean the
+    partition carries content and must not ship in the CAOS image.
+    """
+    bytes_per_sector = struct.unpack_from("<H", data, 11)[0]
+    sectors_per_cluster = data[13]
+    reserved_sectors = struct.unpack_from("<H", data, 14)[0]
+    fat_count = data[16]
+    fat_sectors = struct.unpack_from("<I", data, 36)[0]
+    root_cluster = struct.unpack_from("<I", data, 44)[0]
+    if sectors_per_cluster == 0 or fat_sectors == 0 or root_cluster < 2:
+        fail(f"{source} FAT32 geometry is invalid")
+
+    cluster_size = bytes_per_sector * sectors_per_cluster
+    root_offset = (
+        reserved_sectors
+        + fat_count * fat_sectors
+        + (root_cluster - 2) * sectors_per_cluster
+    ) * bytes_per_sector
+    root = data[root_offset : root_offset + cluster_size]
+    if len(root) != cluster_size:
+        fail(f"{source} FAT32 root directory is outside the partition")
+
+    for offset in range(0, cluster_size, 32):
+        entry = root[offset : offset + 32]
+        first_byte = entry[0]
+        if first_byte == 0x00:
+            return
+        if first_byte == 0xE5:
+            continue
+        attributes = entry[11]
+        if attributes & 0x3F == 0x08:
+            continue
+        fail(f"{source} is not empty; it must ship without files or directories")
+    fail(f"{source} FAT32 root directory has no end marker")
 
 
-def validate_esp_partition(blob: bytes, partitions: list[dict[str, object]], vfat_path: Path) -> None:
-    boot = partitions[0]
-    esp_offset = int(boot["first_lba"]) * SECTOR
-    esp_size = int(boot["sectors"]) * SECTOR
-    esp_data = blob[esp_offset : esp_offset + esp_size]
-    if len(esp_data) != esp_size:
-        fail("CAOSBOOT partition reaches beyond the end of the image")
+def validate_fat_partition(
+    blob: bytes,
+    part: dict[str, object],
+    name: str,
+    image_path: Path,
+    *,
+    require_empty: bool,
+) -> None:
+    offset = int(part["first_lba"]) * SECTOR
+    size = int(part["sectors"]) * SECTOR
+    data = blob[offset : offset + size]
+    if len(data) != size:
+        fail(f"{name} partition reaches beyond the end of the image")
 
-    validate_vfat_data(esp_data, "sdcard.img:CAOSBOOT")
+    source = f"sdcard.img:{name}"
+    validate_vfat_data(data, source, name, size)
+    if require_empty:
+        validate_fat32_root_is_empty(data, source)
 
-    vfat_data = vfat_path.read_bytes()
-    if vfat_data != esp_data:
-        fail("CAOSBOOT partition in sdcard.img does not match the boot.vfat image")
+    image_data = image_path.read_bytes()
+    validate_vfat_data(image_data, str(image_path), name, size)
+    if require_empty:
+        validate_fat32_root_is_empty(image_data, str(image_path))
+    if image_data != data:
+        fail(f"{name} partition in sdcard.img does not match {image_path.name}")
 
 
 def main() -> None:
-    if len(sys.argv) != 3:
-        print(f"usage: {sys.argv[0]} <sdcard.img> <boot.vfat>", file=sys.stderr)
+    if len(sys.argv) != 4:
+        print(
+            f"usage: {sys.argv[0]} <sdcard.img> <boot.vfat> <certs.vfat>",
+            file=sys.stderr,
+        )
         raise SystemExit(2)
 
     image_path = Path(sys.argv[1])
     vfat_path = Path(sys.argv[2])
+    certs_vfat_path = Path(sys.argv[3])
     if not image_path.is_file():
         fail(f"image not found: {image_path}")
     if not vfat_path.is_file():
         fail(f"ESP image not found: {vfat_path}")
+    if not certs_vfat_path.is_file():
+        fail(f"CAOSCERTS image not found: {certs_vfat_path}")
 
     blob = image_path.read_bytes()
-    if len(blob) < 3 * MIB:
+    if len(blob) < 4 * MIB:
         fail("disk image is implausibly small")
 
     validate_mbr(blob)
@@ -218,13 +277,14 @@ def main() -> None:
     backup_partitions = read_partitions(blob, backup)
     if partitions != backup_partitions:
         fail("GPT primary and backup partition arrays differ")
-    if len(partitions) != 3:
-        fail(f"expected exactly 3 GPT partitions, found {len(partitions)}")
+    if len(partitions) != 4:
+        fail(f"expected exactly 4 GPT partitions, found {len(partitions)}")
 
     expected = [
         ("CAOSBOOT", ESP_GUID, 64 * MIB),
         ("CAOSROOT", LINUX_GUID, 128 * MIB),
         ("CAOSDATA", LINUX_GUID, 128 * MIB),
+        ("CAOSCERTS", LINUX_GUID, 64 * MIB),
     ]
     for part, (name, type_guid, size) in zip(partitions, expected):
         if part["name"] != name:
@@ -245,9 +305,10 @@ def main() -> None:
         ):
             fail(f"{name} lies outside the GPT usable range")
 
-    boot, rootfs, data = partitions
-    if boot["attributes"] != 0:
-        fail(f"CAOSBOOT has legacy GPT attributes set: 0x{int(boot['attributes']):x}")
+    boot, rootfs, data, certs = partitions
+    for part, name in ((boot, "CAOSBOOT"), (certs, "CAOSCERTS")):
+        if part["attributes"] != 0:
+            fail(f"{name} has legacy GPT attributes set: 0x{int(part['attributes']):x}")
 
     rootfs_offset = int(rootfs["first_lba"]) * SECTOR
     if blob[rootfs_offset : rootfs_offset + 4] != b"hsqs":
@@ -260,8 +321,12 @@ def main() -> None:
         if blob[offset : min(offset + chunk, data_end)].strip(b"\0"):
             fail("CAOSDATA is not blank; it must ship unformatted for first-boot LUKS2")
 
-    validate_esp_partition(blob, partitions, vfat_path)
-    validate_vfat(vfat_path)
+    validate_fat_partition(
+        blob, boot, "CAOSBOOT", vfat_path, require_empty=False
+    )
+    validate_fat_partition(
+        blob, certs, "CAOSCERTS", certs_vfat_path, require_empty=True
+    )
 
     print(f"image:        {image_path} ({len(blob)} bytes)")
     print("table:        GPT (standard protective MBR, no BIOS boot code)")
@@ -275,6 +340,7 @@ def main() -> None:
     print("ESP:          FAT32 label CAOSBOOT, 64 MiB")
     print("rootfs:       squashfs superblock present")
     print("CAOSDATA:     all zero, no LUKS header")
+    print("CAOSCERTS:    FAT32 label CAOSCERTS, 64 MiB, empty, Linux data partition")
 
 
 if __name__ == "__main__":

@@ -81,7 +81,7 @@ cmd_doctor() {
     _check_cmd nproc required "默认并行度"
     _check_cmd musl-gcc required "编译 ring（x86_64-unknown-linux-musl）"
     _check_cmd unsquashfs required "rootfs 验收"
-    _check_cmd python3 required "validate-image.py（GPT/ESP 校验）"
+    _check_cmd python3 required "validate-image.py（GPT/ESP/CAOSCERTS 校验）"
     _check_cmd flock required "output/.state/build.lock 构建锁"
     _check_cmd realpath required "路径规范化"
     _check_cmd zip optional "仅 package/release 压缩包需要（默认使用 tar.gz，可不装）"

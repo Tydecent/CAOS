@@ -4,7 +4,7 @@
 
 > **警告：写错设备会覆盖该磁盘上的数据。** 擦除模式会重写整盘；烧录前用 `lsblk` 核对设备名、容量和型号，并备份证书数据。
 
-镜像大小约 321 MiB。烧录命令要求传入**整盘设备**，不要指定 `/dev/sdX1` 这类分区：
+镜像大小约 385 MiB。烧录命令要求传入**整盘设备**，不要指定 `/dev/sdX1` 这类分区：
 
 ```bash
 lsblk -o NAME,SIZE,MODEL,TRAN
@@ -16,10 +16,40 @@ sudo ./manage.sh flash /dev/sdX --dry-run                # 只打印 dd 命令
 
 默认使用 `output/images/sdcard.img`，可用 `--image PATH` 指定其他镜像。检测到已有 `CAOSDATA` 证书数据分区时，会询问保留、擦除或取消（`--keep`/`--erase` 可跳过交互）：
 
-- **保留**：只更新 ESP 和根文件系统，GPT 与 CAOSDATA 不会被写入；
+- **保留**：只更新 ESP 和根文件系统，GPT、CAOSDATA 与 CAOSCERTS 都不会被写入；
 - **擦除**：重写整盘并清空 CAOSDATA。
 
-命令还会要求再次输入目标设备路径确认（`--yes` 跳过；非交互模式必须显式提供 `--keep|--erase` 与 `--yes`）。烧录后安全弹出介质再拔出。
+`--keep` 不修改 GPT。目标介质如果是旧的三分区布局（没有 `CAOSCERTS`），命令会明确提示：本次只更新 CAOSBOOT/CAOSROOT，p4 不会出现。要让旧介质获得 `CAOSCERTS`，按[旧介质升级与 CAOSCERTS](#旧介质升级与-caoscerts) 操作。命令还会要求再次输入目标设备路径确认（`--yes` 跳过；非交互模式必须显式提供 `--keep|--erase` 与 `--yes`）。烧录后安全弹出介质再拔出。
+
+### 旧介质升级与 CAOSCERTS
+
+新镜像的 p3 仍是 128 MiB、起始偏移不变，p4 追加在 p3 之后。因此无法在保留 CAOSDATA 的同时只追加分区：`--keep` 刻意不重写 GPT，旧介质继续使用 3 分区布局，系统更新不受影响，但不会有 `CAOSCERTS`。
+
+需要 `CAOSCERTS` 时，在**离线且已备份**的前提下执行整盘迁移：
+
+1. 在可信主机上备份整个 p3（LUKS header 和数据都在其中）：
+
+   ```bash
+   sudo dd if=/dev/sdX3 of=caosdata-backup.img bs=4M status=progress conv=fsync
+   sha256sum caosdata-backup.img
+   ```
+
+2. 用新镜像整盘重写（**会擦除目标盘现有内容**）：
+
+   ```bash
+   sudo ./manage.sh flash /dev/sdX --erase --yes
+   ```
+
+3. 把备份原样写回新布局的 p3（偏移和大小未变）：
+
+   ```bash
+   sudo dd if=caosdata-backup.img of=/dev/sdX3 bs=4M status=progress conv=fsync
+   sync
+   ```
+
+4. 启动后确认 `blkid -t PARTLABEL=CAOSDATA -o device` 指向 p3，并照常输入 LUKS passphrase；`caos-ca verify` 应通过。
+
+备份镜像包含完整的 LUKS 容器，必须按敏感数据处理（加密保存、限制访问），不要与 passphrase 放在一起。没有可验证备份时不要执行第 2 步；`--erase` 之后无法从介质本身恢复旧 CAOSDATA。
 
 ### 启动要求
 
@@ -177,6 +207,29 @@ caos-ca v0.1.0 Commit c33f14a (2026-11-03T15:17:31Z)
 /run/caos-ca/                       # tmpfs：锁文件与启动校验日志
 ```
 
+### 证书导出分区（CAOSCERTS）
+
+p4 是镜像自带的 64 MiB FAT32 数据分区，GPT 名称和 FAT 卷标都是 `CAOSCERTS`。它不是 ESP，系统**不会自动挂载**；需要导出证书时由 root 手动挂载。FAT32 未加密，只应存放公开证书，不要放私钥或口令。
+
+```bash
+# root console：先识别分区（依硬件为 /dev/sda4、/dev/mmcblk0p4 等）
+blkid -t PARTLABEL=CAOSCERTS -o device
+# 若 PARTLABEL 查询不可用，可退回文件系统卷标
+blkid -L CAOSCERTS 2>/dev/null || true
+
+mkdir -p /mnt/ca-certs
+mount -t vfat -o rw,nodev,nosuid,noexec,uid=1000,gid=1000,umask=0077 /dev/sdX4 /mnt/ca-certs
+```
+
+挂载选项把分区属主映射为 `caos`（UID/GID 1000），并以 `0700` 遮蔽其他用户，因此 `caos-ca export` 可以直接写入。导出完成后先 `sync` 再卸载，避免 FAT 元数据未落盘：
+
+```bash
+sync
+umount /mnt/ca-certs
+```
+
+如果目标机不挂载 p4，也可以把整个介质接到离线工作站读写该 FAT32 分区；不要在未备份的情况下格式化它。
+
 ### 签发
 
 ```bash
@@ -198,6 +251,33 @@ Certificate issued.
 - 终端证书有效期 365 天，且不会超过中间 CA 的到期时间。
 - 序列号是 `ring::SystemRandom` 生成的 128-bit 随机正整数；拒绝自增、时间戳等可预测来源，并在签发前对全部已知序列号查重。
 - 证书/私钥文件权限分别为 `0644`/`0600`。
+
+### 导出
+
+```bash
+# 先把 CAOSCERTS 挂载到 /mnt/ca-certs（见上节），再以 caos 用户执行
+caos-ca export 1d7f6fffa85b6370d3f51c16f95fbed2 /mnt/ca-certs/1d7f6fffa85b6370d3f51c16f95fbed2.crt
+```
+
+输出示例：
+
+```text
+Certificate exported.
+  serial:       1d7f6fffa85b6370d3f51c16f95fbed2
+  status:       active
+  expires:      2027-10-31T06:19:12.516335279Z
+  certificate:  /mnt/ca-certs/1d7f6fffa85b6370d3f51c16f95fbed2.crt
+
+Only the public certificate is exported; the private key stays in the CA database.
+Use `caos-ca verify` and the revocation list to assess current validity.
+```
+
+- `<序列号>` 使用与 `revoke` 相同的规范化和校验规则：可带 `0x` 前缀或冒号，内部转为 32 位小写十六进制；只接受 `metadata.json` 中已登记的签发证书。
+- 只复制 `issued/<serial>.crt` 的公开 PEM 内容。私钥 `issued/<serial>.key` 不会被读取、复制或修改。
+- 导出前获取共享运行锁，并执行 `require_initialized` 与 `check_integrity`；同时校验证书文件与元数据记录的 SHA-256 一致。
+- 目标文件必须不存在。已存在时命令失败且不覆盖；父目录不存在或不可写时返回包含路径的 I/O 错误。
+- `status` 为 `active` / `expired` / `revoked`。过期或已吊销证书仍可导出（文件保留用于审计），但命令会打印警告；**成功导出不代表证书当前有效**。
+- 导出不会写入审计日志，也不改变 CA 数据。
 
 ### 列表
 

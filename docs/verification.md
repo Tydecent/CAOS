@@ -15,7 +15,7 @@ cargo test --release --target x86_64-unknown-linux-musl
 检查点：
 
 - `file target/x86_64-unknown-linux-musl/release/caos-ca` 输出含 `statically linked`（或 `static-pie linked`）；
-- 单元测试全部通过（覆盖审计链篡改检测、根密钥封装 round-trip、mlock 缓冲区、序列号规范化、配置校验）。
+- 单元测试全部通过（覆盖审计链篡改检测、根密钥封装 round-trip、mlock 缓冲区、序列号规范化、配置校验、`export` 的 CLI 解析/导出/不覆盖/不导出私钥）。
 
 ## 内核配置
 
@@ -38,13 +38,15 @@ grep -cE '^CONFIG_(NET|INET|IPV6|PACKET)=' output/build/linux-6.18.55/.config   
 
 musl 补丁守卫（`manage.sh verify` 自动检查）：`output/build/musl-*/src/passwd/nscd_query.c` 含 `|| errno == ENOSYS`。
 
-## GPT / ESP / rootfs
+## GPT / ESP / CAOSCERTS / rootfs
 
 ```bash
-python3 caos-buildroot/board/caos/validate-image.py output/images/sdcard.img
+python3 caos-buildroot/board/caos/validate-image.py \
+    output/images/sdcard.img output/images/boot.vfat output/images/certs.vfat
 sfdisk --verify output/images/sdcard.img
 sgdisk -v output/images/sdcard.img
 file -s output/images/boot.vfat
+file -s output/images/certs.vfat
 grub-script-check caos-buildroot/board/caos/grub-builtin.cfg
 grub-script-check caos-buildroot/board/caos/grub.cfg
 ```
@@ -52,7 +54,8 @@ grub-script-check caos-buildroot/board/caos/grub.cfg
 检查点：
 
 - `table: GPT (standard protective MBR, no BIOS boot code)`：保护性 MBR 前 440 字节全 `00`、唯一表项 `status=0x00, type=0xee`、无 `0x80` active 标志；
-- p1 `CAOSBOOT` 为 ESP 类型（`c12a7328-...`），p2 `CAOSROOT`、p3 `CAOSDATA` 为 Linux filesystem；
+- 恰好 4 个分区，顺序为 p1 `CAOSBOOT`（ESP 类型 `c12a7328-...`）、p2 `CAOSROOT`、p3 `CAOSDATA`、p4 `CAOSCERTS`；后三者为 Linux filesystem（`0fc63daf-...`），p4 **不是** ESP；
+- p4 大小恰好 64 MiB，`CAOSCERTS: FAT32 label CAOSCERTS, 64 MiB, empty, Linux data partition`；FAT 卷标与 GPT 名称均为 `CAOSCERTS`，根目录除卷标外没有文件或目录；
 - `ESP: FAT32 label CAOSBOOT`，内含 `\EFI\BOOT\BOOTX64.EFI`、`\EFI\BOOT\grub.cfg`、`\zImage`；OEM-ID 为 `mkfs.fat`（不是 SYSLINUX）；不存在 `extlinux`/`ldlinux.sys`/`ldlinux.c32`；
 - GRUB EFI 应用为 `PE32+ executable for EFI (application), x86-64`，`objdump -p` 的 `Subsystem` 为 `EFI application`；内嵌脚本含 `search --no-floppy --label CAOSBOOT` 与 `configfile ($root)/EFI/BOOT/grub.cfg`；
 - `grub.cfg` 菜单项的 `linux` 行含 `root=PARTLABEL=CAOSROOT rootfstype=squashfs ro rootwait`（当前为 Local/Serial 两个 console 入口，见 [design.md](design.md#镜像布局与启动链)）；
@@ -87,7 +90,9 @@ unsquashfs -lln output/images/rootfs.squashfs | grep -E 'caos-ca|config.toml|mnt
 4. `caos-ca list`：依次正确显示 `active` / `expired` / `revoked`；
 5. `caos-ca revoke --serial <serial>`：更新吊销列表并追加审计；**重复吊销必须以 `already revoked` 失败**；
 6. `caos-ca verify` 再次通过，计数与吊销一致；
-7. 中间 CA 私钥与证书公钥哈希一致；`root-ca.key.enc` 中不含明文 `PRIVATE KEY` 字符串。
+7. `caos-ca export <serial> <path>`：只复制公开 `.crt`，输出 `serial`/`status`/`certificate`；导出文件与 `db/issued/<serial>.crt` 一致且不含 `PRIVATE KEY`；
+8. 导出回归：未知序列号失败且不创建文件；目标已存在时失败且原文件内容不变；已吊销证书可导出但 `status` 为 `revoked` 并打印警告；
+9. 中间 CA 私钥与证书公钥哈希一致；`root-ca.key.enc` 中不含明文 `PRIVATE KEY` 字符串。
 
 ### 独立复核审计链
 

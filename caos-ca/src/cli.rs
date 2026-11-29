@@ -50,6 +50,49 @@ pub enum Command {
         serial: String,
     },
 
+    /// Export the public PEM certificate for an issued serial number.
+    Export {
+        /// Certificate serial number in hexadecimal.
+        #[arg(value_name = "SERIAL")]
+        serial: String,
+
+        /// Destination file for the PEM certificate; must not already exist.
+        #[arg(value_name = "PATH")]
+        destination: PathBuf,
+    },
+
     /// Verify the audit chain, CA files and system clock.
     Verify,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use clap::Parser;
+
+    use super::{Cli, Command};
+
+    #[test]
+    fn parses_export_serial_and_path_positionals() {
+        let cli = Cli::try_parse_from(["caos-ca", "export", "0xAB:CD", "/media/certs/leaf.crt"])
+            .expect("export arguments parse");
+
+        match cli.command {
+            Command::Export {
+                serial,
+                destination,
+            } => {
+                assert_eq!(serial, "0xAB:CD");
+                assert_eq!(destination, PathBuf::from("/media/certs/leaf.crt"));
+            }
+            other => panic!("expected export command, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn export_requires_both_positionals() {
+        assert!(Cli::try_parse_from(["caos-ca", "export"]).is_err());
+        assert!(Cli::try_parse_from(["caos-ca", "export", "abcd"]).is_err());
+    }
 }
