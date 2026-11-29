@@ -362,7 +362,9 @@ mod tests {
         let build = build_timestamp().expect("build timestamp");
         let now = OffsetDateTime::from_unix_timestamp(build - 86_400).expect("timestamp");
         let error = verify(&config, now).expect_err("clock predating the build is rejected");
-        assert!(error.to_string().contains("earlier than the program build time"));
+        assert!(error
+            .to_string()
+            .contains("earlier than the program build time"));
     }
 
     #[test]
@@ -462,7 +464,9 @@ mod tests {
 
         let error = verify(&ca.config, OffsetDateTime::now_utc())
             .expect_err("metadata serial must match the certificate");
-        assert!(error.to_string().contains("root certificate serial does not match"));
+        assert!(error
+            .to_string()
+            .contains("root certificate serial does not match"));
     }
 
     #[test]
@@ -490,7 +494,9 @@ mod tests {
 
         let error = verify(&ca.config, OffsetDateTime::now_utc())
             .expect_err("a modified issued certificate is rejected");
-        assert!(error.to_string().contains("does not match its recorded hash"));
+        assert!(error
+            .to_string()
+            .contains("does not match its recorded hash"));
     }
 
     #[test]
@@ -521,7 +527,9 @@ mod tests {
 
         let error = verify(&ca.config, OffsetDateTime::now_utc())
             .expect_err("revoking an unissued serial is rejected");
-        assert!(error.to_string().contains("revocation list references unknown serial"));
+        assert!(error
+            .to_string()
+            .contains("revocation list references unknown serial"));
     }
 
     #[test]
@@ -583,7 +591,9 @@ mod tests {
         let correct_key = KeyPair::generate().expect("generate key");
         let other_key = KeyPair::generate().expect("generate another key");
         let params = CertificateParams::new(Vec::<String>::new()).expect("certificate params");
-        let certificate = params.self_signed(&correct_key).expect("self-signed certificate");
+        let certificate = params
+            .self_signed(&correct_key)
+            .expect("self-signed certificate");
         let (_, pem) = parse_x509_pem(certificate.pem().as_bytes()).expect("parse PEM");
         let (_, der) = parse_x509_certificate(&pem.contents).expect("parse DER");
 
