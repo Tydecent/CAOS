@@ -3,7 +3,7 @@
 # 用法: ./manage.sh flash DEVICE [--image PATH] [--keep|--erase] [--yes] [--dry-run]
 #
 # 安全检查（一项不可少）:
-#   root 权限、整盘设备（TYPE=disk）、未挂载、镜像存在且 >= 385 MiB、
+#   root 权限、整盘设备（TYPE=disk）、未挂载、镜像存在且 >= 321 MiB、
 #   工具齐全、检测 CAOSDATA 后选择保留/擦除、输入设备路径二次确认。
 # 非交互（非 TTY）模式必须显式指定 --keep 或 --erase 和 --yes。
 
@@ -74,8 +74,8 @@ cmd_flash() {
     [ -f "$IMAGE_PATH" ] || die 1 "镜像不存在: $IMAGE_PATH（可先运行 ./manage.sh build，或用 --image 指定）"
     local image_bytes min_bytes
     image_bytes="$(stat -c '%s' -- "$IMAGE_PATH")"
-    min_bytes=$((385 * 1024 * 1024))
-    [ "$image_bytes" -ge "$min_bytes" ] || die 1 "镜像小于预期分区布局（>= 385 MiB），拒绝烧录: $IMAGE_PATH"
+    min_bytes=$((321 * 1024 * 1024))
+    [ "$image_bytes" -ge "$min_bytes" ] || die 1 "镜像小于预期分区布局（>= 321 MiB），拒绝烧录: $IMAGE_PATH"
 
     # ---- 分区处理策略 ----
     local boot_part root_part data_part certs_part action
@@ -151,7 +151,7 @@ cmd_flash() {
             die 1 "保留模式要求目标盘同时存在 CAOSBOOT 和 CAOSROOT 分区。"
         fi
         assert_min_size "$boot_part" $((64 * 1024 * 1024)) "CAOSBOOT 分区"
-        assert_min_size "$root_part" $((128 * 1024 * 1024)) "CAOSROOT 分区"
+        assert_min_size "$root_part" $((64 * 1024 * 1024)) "CAOSROOT 分区"
         flash_keep "$IMAGE_PATH" "$boot_part" "$root_part"
     else
         [ "$(blockdev --getsize64 "$device")" -ge "$image_bytes" ] \

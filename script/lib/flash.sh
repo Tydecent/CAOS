@@ -52,7 +52,7 @@ assert_min_size() {
 }
 
 # flash_keep IMAGE BOOT_PART ROOT_PART —— 保留模式：只重写 ESP 与 rootfs。
-# 偏移与原 flash.sh 保持一致：ESP 从镜像 1 MiB 处起 64 MiB，rootfs 从 65 MiB 处起 128 MiB
+# 偏移与原 flash.sh 保持一致：ESP 从镜像 1 MiB 处起 64 MiB，rootfs 从 65 MiB 处起 64 MiB
 # （与 genimage.cfg 的 GPT 布局耦合）。
 # 此模式刻意不写 GPT、CAOSDATA 或 CAOSCERTS：旧介质保持原分区表，
 # 不会因为新镜像增加了 p4 而被静默改写或丢失数据。
@@ -61,7 +61,7 @@ flash_keep() {
     log "[CAOS][flash] 更新 CAOSBOOT..."
     _dd_run "if=$image" "of=$boot_part" bs=1M skip=1 count=64 conv=fsync status=progress
     log "[CAOS][flash] 更新 CAOSROOT..."
-    _dd_run "if=$image" "of=$root_part" bs=1M skip=65 count=128 conv=fsync status=progress
+    _dd_run "if=$image" "of=$root_part" bs=1M skip=65 count=64 conv=fsync status=progress
 }
 
 # flash_erase IMAGE DEVICE —— 擦除模式：整盘重写

@@ -282,7 +282,7 @@ def main() -> None:
 
     expected = [
         ("CAOSBOOT", ESP_GUID, 64 * MIB),
-        ("CAOSROOT", LINUX_GUID, 128 * MIB),
+        ("CAOSROOT", LINUX_GUID, 64 * MIB),
         ("CAOSDATA", LINUX_GUID, 128 * MIB),
         ("CAOSCERTS", LINUX_GUID, 64 * MIB),
     ]

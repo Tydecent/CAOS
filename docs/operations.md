@@ -4,7 +4,7 @@
 
 > **警告：写错设备会覆盖该磁盘上的数据。** 擦除模式会重写整盘；烧录前用 `lsblk` 核对设备名、容量和型号，并备份证书数据。
 
-镜像大小约 385 MiB。烧录命令要求传入**整盘设备**，不要指定 `/dev/sdX1` 这类分区：
+镜像大小约 321 MiB。烧录命令要求传入**整盘设备**，不要指定 `/dev/sdX1` 这类分区：
 
 ```bash
 lsblk -o NAME,SIZE,MODEL,TRAN
@@ -23,7 +23,7 @@ sudo ./manage.sh flash /dev/sdX --dry-run                # 只打印 dd 命令
 
 ### 旧介质升级与 CAOSCERTS
 
-新镜像的 p3 仍是 128 MiB、起始偏移不变，p4 追加在 p3 之后。因此无法在保留 CAOSDATA 的同时只追加分区：`--keep` 刻意不重写 GPT，旧介质继续使用 3 分区布局，系统更新不受影响，但不会有 `CAOSCERTS`。
+新镜像的 p3 仍是 128 MiB，但 p2 缩小后其起始偏移从 193 MiB 前移到 129 MiB，p4 追加在 p3 之后。因此无法在保留 CAOSDATA 的同时只追加分区：`--keep` 刻意不重写 GPT，旧介质继续使用 3 分区布局，系统更新不受影响，但不会有 `CAOSCERTS`。
 
 需要 `CAOSCERTS` 时，在**离线且已备份**的前提下执行整盘迁移：
 
@@ -40,7 +40,7 @@ sudo ./manage.sh flash /dev/sdX --dry-run                # 只打印 dd 命令
    sudo ./manage.sh flash /dev/sdX --erase --yes
    ```
 
-3. 把备份原样写回新布局的 p3（偏移和大小未变）：
+3. 把备份原样写回新布局的 p3（仍是 `/dev/sdX3`，大小不变；偏移已前移，按设备路径写入即可）：
 
    ```bash
    sudo dd if=caosdata-backup.img of=/dev/sdX3 bs=4M status=progress conv=fsync
