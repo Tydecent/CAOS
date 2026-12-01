@@ -91,5 +91,6 @@ Smart100430@163.com
 051B A444 CA11 EC36 27DA 3C1E 012D CA8A B54E 5039
 ```
 
-公钥下载：
+公钥获取：
+- 本仓库：[docs/maintainer.asc](docs/maintainer.asc)
 - keys.openpgp.org: https://keys.openpgp.org/search?q=051BA444CA11EC3627DA3C1E012DCA8AB54E5039
