@@ -353,3 +353,259 @@ pub fn all_known_serials(metadata: &CaMetadata, revocations: &RevocationList) ->
     }
     serials
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::Path;
+
+    use tempfile::TempDir;
+
+    use super::{
+        check_integrity, issued_cert_path, load_integrity, load_metadata, read_public_cert,
+        refresh_integrity, save_integrity, save_metadata, save_revocations, CaMetadata, CaRecord,
+        IntegrityManifest, RevocationList, FORMAT_VERSION,
+    };
+    use crate::config::Config;
+
+    const CA_NAME: &str = "CAOS Store Test CA";
+    const FIXED_TIME: &str = "2026-11-29T00:00:00Z";
+
+    /// Directory tree with the fixed db layout.  The file contents are
+    /// arbitrary: these tests exercise path and metadata validation, not
+    /// cryptography.
+    fn test_config() -> (TempDir, Config) {
+        let temp = TempDir::new().expect("tempdir");
+        let config = Config {
+            ca_name: CA_NAME.to_string(),
+            data_dir: temp.path().join("data"),
+            runtime_dir: temp.path().join("run"),
+        };
+        fs::create_dir_all(config.issued_dir()).expect("create issued directory");
+        (temp, config)
+    }
+
+    fn write_file(path: &Path, contents: &[u8]) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create parent directory");
+        }
+        fs::write(path, contents).expect("write file");
+    }
+
+    fn sample_record(serial: &str) -> CaRecord {
+        CaRecord {
+            serial: serial.to_string(),
+            subject: format!("CN=Test {serial}"),
+            not_before: FIXED_TIME.to_string(),
+            not_after: FIXED_TIME.to_string(),
+        }
+    }
+
+    fn sample_metadata(ca_name: &str, format_version: u32) -> CaMetadata {
+        CaMetadata {
+            format_version,
+            ca_name: ca_name.to_string(),
+            initialized_at: FIXED_TIME.to_string(),
+            root: sample_record(&"11".repeat(16)),
+            intermediate: sample_record(&"22".repeat(16)),
+            issued: Vec::new(),
+        }
+    }
+
+    fn sample_manifest(ca_name: &str, format_version: u32) -> IntegrityManifest {
+        IntegrityManifest {
+            format_version,
+            ca_name: ca_name.to_string(),
+            created_at: FIXED_TIME.to_string(),
+            files: BTreeMap::new(),
+        }
+    }
+
+    /// Create the static db files so `refresh_integrity` can hash them.
+    fn write_static_db_files(config: &Config) {
+        for name in [
+            "root-ca.crt",
+            "root-ca.key.enc",
+            "intermediate-ca.crt",
+            "intermediate-ca.key",
+        ] {
+            write_file(&config.db_dir().join(name), b"test material");
+        }
+        save_metadata(config, &sample_metadata(CA_NAME, FORMAT_VERSION)).expect("save metadata");
+        save_revocations(
+            config,
+            &RevocationList {
+                format_version: FORMAT_VERSION,
+                revoked: Vec::new(),
+            },
+        )
+        .expect("save revocations");
+    }
+
+    #[test]
+    fn read_public_cert_accepts_root_intermediate_and_issued_paths() {
+        let (_temp, config) = test_config();
+        let allowed = [
+            config.root_cert_path(),
+            config.intermediate_cert_path(),
+            issued_cert_path(&config, "aabbccdd"),
+        ];
+        for path in &allowed {
+            write_file(path, b"certificate");
+            assert_eq!(
+                read_public_cert(&config, path).expect("allowed path"),
+                b"certificate",
+                "{} must be readable",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn read_public_cert_rejects_paths_outside_the_allowed_set() {
+        let (temp, config) = test_config();
+        let rejected = [
+            config.metadata_path(),
+            config.revocations_path(),
+            config.integrity_path(),
+            config.root_key_path(),
+            config.intermediate_key_path(),
+            config.db_dir(),
+            config.db_dir().join("issued-evil.crt"),
+            temp.path().join("outside.crt"),
+            Path::new("/etc/passwd").to_path_buf(),
+            Path::new("relative.crt").to_path_buf(),
+        ];
+        for path in &rejected {
+            let error = read_public_cert(&config, path)
+                .expect_err("paths outside root/intermediate/issued must be rejected");
+            assert!(
+                error.to_string().contains("escapes the CA data directory"),
+                "{} must be rejected with the escape error, got: {error}",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn read_public_cert_rejects_parent_dir_traversal() {
+        let (_temp, config) = test_config();
+        // `Path::starts_with` matches components lexically, so these paths
+        // still "start with" issued/ but resolve outside the allowed set.
+        let rejected = [
+            config.issued_dir().join("../metadata.json"),
+            config.issued_dir().join("../root-ca.key.enc"),
+            config.issued_dir().join("../../../../../etc/passwd"),
+            config.issued_dir().join("sub/../../.."),
+        ];
+        for path in &rejected {
+            let error = read_public_cert(&config, path)
+                .expect_err("a path leaving the allowed set through `..` must be rejected");
+            assert!(
+                error.to_string().contains("escapes the CA data directory"),
+                "{} must be rejected with the escape error, got: {error}",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn load_metadata_rejects_unsupported_format_version() {
+        let (_temp, config) = test_config();
+        let metadata = sample_metadata(CA_NAME, FORMAT_VERSION + 1);
+        save_metadata(&config, &metadata).expect("save metadata");
+
+        let error = load_metadata(&config).expect_err("unknown format version is rejected");
+        assert!(error
+            .to_string()
+            .contains("unsupported CA metadata format version"));
+    }
+
+    #[test]
+    fn load_metadata_rejects_mismatched_ca_name() {
+        let (_temp, config) = test_config();
+        let metadata = sample_metadata("Some Other CA", FORMAT_VERSION);
+        save_metadata(&config, &metadata).expect("save metadata");
+
+        let error = load_metadata(&config).expect_err("a foreign CA name is rejected");
+        assert!(error
+            .to_string()
+            .contains("CA metadata name does not match the configuration"));
+    }
+
+    #[test]
+    fn load_metadata_accepts_matching_record() {
+        let (_temp, config) = test_config();
+        let metadata = sample_metadata(CA_NAME, FORMAT_VERSION);
+        save_metadata(&config, &metadata).expect("save metadata");
+
+        let loaded = load_metadata(&config).expect("matching metadata loads");
+        assert_eq!(loaded.ca_name, CA_NAME);
+        assert_eq!(loaded.format_version, FORMAT_VERSION);
+    }
+
+    #[test]
+    fn load_integrity_rejects_unsupported_format_version() {
+        let (_temp, config) = test_config();
+        let manifest = sample_manifest(CA_NAME, FORMAT_VERSION + 1);
+        save_integrity(&config, &manifest).expect("save manifest");
+
+        let error = load_integrity(&config).expect_err("unknown format version is rejected");
+        assert!(error
+            .to_string()
+            .contains("unsupported integrity manifest format version"));
+    }
+
+    #[test]
+    fn load_integrity_rejects_mismatched_ca_name() {
+        let (_temp, config) = test_config();
+        let manifest = sample_manifest("Some Other CA", FORMAT_VERSION);
+        save_integrity(&config, &manifest).expect("save manifest");
+
+        let error = load_integrity(&config).expect_err("a foreign CA name is rejected");
+        assert!(error
+            .to_string()
+            .contains("integrity manifest name does not match the configuration"));
+    }
+
+    #[test]
+    fn check_integrity_rejects_manifest_field_mismatches() {
+        // `check_integrity` delegates the field validation to `load_integrity`;
+        // exercise it through the entry point used by verify and issue.
+        for (ca_name, format_version, expected) in [
+            (
+                "Some Other CA",
+                FORMAT_VERSION,
+                "integrity manifest name does not match the configuration",
+            ),
+            (
+                CA_NAME,
+                FORMAT_VERSION + 1,
+                "unsupported integrity manifest format version",
+            ),
+        ] {
+            let (_temp, config) = test_config();
+            let manifest = sample_manifest(ca_name, format_version);
+            save_integrity(&config, &manifest).expect("save manifest");
+
+            let error = check_integrity(&config).expect_err("mismatched manifest is rejected");
+            assert!(
+                error.to_string().contains(expected),
+                "expected {expected:?}, got: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_integrity_accepts_refreshed_manifest() {
+        let (_temp, config) = test_config();
+        write_static_db_files(&config);
+
+        let manifest =
+            refresh_integrity(&config, CA_NAME, FIXED_TIME).expect("refresh integrity manifest");
+        assert_eq!(manifest.ca_name, CA_NAME);
+
+        check_integrity(&config).expect("manifest with matching ca_name and format_version passes");
+    }
+}
