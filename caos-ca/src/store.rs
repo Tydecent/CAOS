@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -293,9 +293,17 @@ pub fn check_integrity(config: &Config) -> Result<IntegrityManifest> {
 }
 
 pub fn read_public_cert(config: &Config, path: &Path) -> Result<Vec<u8>> {
-    if path != config.root_cert_path().as_path()
-        && path != config.intermediate_cert_path().as_path()
-        && !path.starts_with(config.issued_dir())
+    // `Path::starts_with` compares components lexically, so a path such as
+    // issued/../root-ca.key.enc still "starts with" issued/.  Reject parent
+    // directory components before the prefix check so the allowed set cannot
+    // be escaped through `..`.
+    let has_parent_dir = path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir));
+    if has_parent_dir
+        || (path != config.root_cert_path().as_path()
+            && path != config.intermediate_cert_path().as_path()
+            && !path.starts_with(config.issued_dir()))
     {
         return Err(Error::InvalidInput(
             "certificate path escapes the CA data directory".into(),
