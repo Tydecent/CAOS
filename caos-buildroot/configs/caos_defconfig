@@ -2,7 +2,7 @@
 #
 # Build with:
 #   make O=../output BR2_EXTERNAL=../caos-buildroot caos_defconfig
-# or simply use ../build.sh.
+# or simply use ../manage.sh build.
 
 # --- Architecture and toolchain -------------------------------------------
 BR2_x86_64=y
