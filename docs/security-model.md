@@ -49,10 +49,11 @@ ls /sys/class/net 2>/dev/null || echo "no network class"
   - 将 `RLIMIT_CORE` soft/hard 设为 0；
   - `umask 077`。
 - 程序持有私钥 PEM 的秘密缓冲区通过 `mlock(2)` 防止换出，`Drop` 时先 `zeroize` 再 `munlock`；`rcgen::KeyPair` 使用其 `zeroize` feature 并在 `Zeroizing` 中管理。
+- 系统禁用 Linux swap：内核 `CONFIG_SWAP=n`，`swapon`/`swapoff` 系统调用不存在，匿名内存页不会被换出到交换设备、交换文件或 zram，hibernation（挂起到磁盘）依赖 SWAP 也一并不可用。这保证内核不使用交换空间，但不是完整的内存保密保证：程序主动写文件等路径仍会把数据写入存储，`mlock` 等缓冲区保护仍作为纵深防御保留（复验见 [verification.md](verification.md#内核配置)）。
 - 根 CA 口令、Argon2 派生密钥使用 `zeroize::Zeroizing`。
 - 程序不使用 `unwrap()`/`expect()` 处理用户输入、文件 IO 或密码学错误（单元测试代码除外）。
 
-`CAOSCERTS`（p4）是未加密的 FAT32 交换分区，只用于存放公开证书。`caos-ca export` 只读取 `db/issued/<serial>.crt` 并写入用户指定路径，不读取或复制对应私钥；导出成功后仍应把它当作公开材料管理，不要写入私钥、口令或未公开数据。
+`CAOSCERTS`（p4）是未加密的 FAT32 公开证书导出分区，与 Linux swap 交换空间无关，只用于存放公开证书。`caos-ca export` 只读取 `db/issued/<serial>.crt` 并写入用户指定路径，不读取或复制对应私钥；导出成功后仍应把它当作公开材料管理，不要写入私钥、口令或未公开数据。
 
 ## 审计日志
 

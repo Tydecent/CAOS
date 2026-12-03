@@ -27,7 +27,7 @@ console=ttyS0,115200 root=PARTLABEL=CAOSROOT rootfstype=squashfs ro rootwait
 
 p3 在镜像构建阶段不运行 `luksFormat`，`S10caos-data` 也不会自动格式化；LUKS header 与 CA 私钥都不在 `sdcard.img` 中。`S10caos-data` 依靠 GPT 标签 `CAOSDATA` 定位 p3。
 
-p4 `CAOSCERTS` 是普通 Linux 文件系统类型的数据分区（`0FC63DAF-...`），不是 EFI System Partition，固件不会把它当作启动路径。构建阶段用 `mkfs.vfat -F 32 -n CAOSCERTS` 生成 64 MiB 空 FAT32 卷，GPT 名称与 FAT 卷标都为 `CAOSCERTS`。镜像中不放入任何 CA 私钥或证书；p4 只作为运行时导出公开证书的交换区。系统不自动挂载 p4，操作员按 [operations.md](operations.md#证书导出分区caoscerts) 手动挂载。
+p4 `CAOSCERTS` 是普通 Linux 文件系统类型的数据分区（`0FC63DAF-...`），不是 EFI System Partition，固件不会把它当作启动路径。构建阶段用 `mkfs.vfat -F 32 -n CAOSCERTS` 生成 64 MiB 空 FAT32 卷，GPT 名称与 FAT 卷标都为 `CAOSCERTS`。镜像中不放入任何 CA 私钥或证书；p4 是运行时导出公开证书的公开证书导出分区（也称"证书交换区"），与 Linux swap 交换空间无关。系统不自动挂载 p4，操作员按 [operations.md](operations.md#证书导出分区caoscerts) 手动挂载。
 
 ## Buildroot 定制要点
 

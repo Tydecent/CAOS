@@ -64,3 +64,10 @@
 # CONFIG_UDHCPD is not set
 # CONFIG_DHCPRELAY is not set
 # CONFIG_DUMPLEASES is not set
+
+# The kernel has CONFIG_SWAP=n; drop the applets that create or enable swap
+# space so the image does not offer the workflow at all.
+# CONFIG_MKSWAP is not set
+# CONFIG_SWAPON is not set
+# CONFIG_SWAPOFF is not set
+# CONFIG_FEATURE_SWAPONOFF_LABEL is not set

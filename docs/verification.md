@@ -22,14 +22,24 @@ cargo test --release --target x86_64-unknown-linux-musl
 最终配置在 `output/build/linux-6.18.55/.config`：
 
 ```bash
-grep -nE '^(# CONFIG_(NET|INET|IPV6|PACKET|MODULES|MSDOS_PARTITION) is not set|CONFIG_(PARTITION_ADVANCED|STRICT_KERNEL_RWX|RANDOMIZE_BASE|EFI_PARTITION|DM_CRYPT|SQUASHFS_XZ|CRYPTO_AES|CRYPTO_XTS)=y)' \
+grep -nE '^(# CONFIG_(NET|INET|IPV6|PACKET|MODULES|MSDOS_PARTITION|SWAP|ZRAM) is not set|CONFIG_(PARTITION_ADVANCED|STRICT_KERNEL_RWX|RANDOMIZE_BASE|EFI_PARTITION|DM_CRYPT|SQUASHFS_XZ|CRYPTO_AES|CRYPTO_XTS)=y)' \
     output/build/linux-6.18.55/.config
 grep -cE '^CONFIG_(NET|INET|IPV6|PACKET)=' output/build/linux-6.18.55/.config   # 期望 0
 ```
 
+禁用 swap 的专项复验（`manage.sh verify` 自动执行同样的精确行检查）：
+
+```bash
+grep -n '^# CONFIG_SWAP is not set$' output/build/linux-6.18.55/.config   # 期望恰好一行
+grep -cE '^CONFIG_SWAP=' output/build/linux-6.18.55/.config               # 期望 0
+```
+
+预期结果：第一条命令输出一行 `NNN:# CONFIG_SWAP is not set`（行号随文件变化）；第二条输出 `0`。第一条无输出（禁用行缺失）、第二条非 0（被写成 `CONFIG_SWAP=y`）或禁用行格式不符，都说明禁用未生效；`manage.sh verify` 对这三种情况均判失败。
+
 检查点与已知的 Kconfig 行为：
 
 - `CONFIG_NET=n`、`CONFIG_MODULES=n`、`CONFIG_STRICT_KERNEL_RWX=y`、`CONFIG_RANDOMIZE_BASE=y`；
+- `CONFIG_SWAP=n`、`CONFIG_ZRAM=n`：内核不包含交换支持，`swapon`/`swapoff` 系统调用不存在，任何用户态工具都无法启用交换设备、交换文件或 zram swap；`ZSWAP`/`FRONTSWAP`/`THP_SWAP`/`HIBERNATION`（挂起到磁盘）都依赖 SWAP，禁用后被 Kconfig 隐藏，最终 `.config` 中不再出现这些行；
 - `CONFIG_EFI_PARTITION=y`（`root=PARTLABEL=CAOSROOT` 依赖 GPT 分区名解析），`# CONFIG_MSDOS_PARTITION is not set`；
 - `CONFIG_DM_CRYPT=y`、`CONFIG_CRYPTO_AES=y`、`CONFIG_CRYPTO_XTS=y`（挂载后 dm-crypt 数据路径），cryptsetup 使用 gcrypt 用户态后端（AF_ALG 在 `CONFIG_NET=n` 下不可用）；
 - `CONFIG_NET=n` 后 `INET`/`IPV6`/`PACKET` 依赖项被 Kconfig 隐藏，最终 `.config` 中没有它们的行——`linux.fragment` 中的强制声明已生效为"网络栈整体不存在"；
@@ -37,6 +47,12 @@ grep -cE '^CONFIG_(NET|INET|IPV6|PACKET)=' output/build/linux-6.18.55/.config   
 - 显示控制台：`CONFIG_DRM_FBDEV_EMULATION`/`CONFIG_DRM_SIMPLEDRM`/`CONFIG_SYSFB_SIMPLEFB`/`CONFIG_FRAMEBUFFER_CONSOLE`/`CONFIG_FRAMEBUFFER_CONSOLE_DETECT_PRIMARY` 为 `y`，`CONFIG_FB` 为 `n`（由 DRM fbdev 提供 `fb0`/fbcon）。
 
 musl 补丁守卫（`manage.sh verify` 自动检查）：`output/build/musl-*/src/passwd/nscd_query.c` 含 `|| errno == ENOSYS`。
+
+运行期辅助检查（在目标机或 QEMU 会话中手动执行；`manage.sh verify` 只读离线镜像，不覆盖运行时状态）：
+
+```bash
+cat /proc/swaps   # 应只有表头，无任何活动条目
+```
 
 ## GPT / ESP / CAOSCERTS / rootfs
 
@@ -68,6 +84,8 @@ unsquashfs -lln output/images/rootfs.squashfs | grep -E 'caos-ca|config.toml|mnt
 ```
 
 检查点：`/usr/bin/caos-ca` 为 `root:root 0755`；`/etc/caos-ca/config.toml` 为 `root:root 0444`；`/mnt/ca-data` 属主 `caos:caos`（1000:1000）；`/etc/shadow` 为 `root:root 0600`；存在 `S10caos-data`、`S20caos-ca`、`cryptsetup`、`dmsetup`、`mkfs.ext4`、`blkid`；从 squashfs 提取的 `caos-ca` SHA-256 与 `caos-buildroot/board/caos/rootfs-overlay/usr/bin/caos-ca` 一致。镜像中不存在 `ssh`/`sshd`、`curl`、`wget`、`ip`、`ifconfig`、`route`、`ping`、`telnet`、`tftp`、`udhcpc`、`wpa_supplicant`、`nc`、`nslookup` 等网络命令，也不存在 `/etc/network` 与 `/etc/init.d/S40network`。
+
+swap 相关用户态工具：BusyBox 不含 `mkswap`/`swapon`/`swapoff` applet（`busybox.fragment` 关闭）。util-linux basic set（`BR2_PACKAGE_UTIL_LINUX_BINARIES`）仍安装 `swapon`/`swapoff`/`mkswap`/`swaplabel`——Buildroot 的 util-linux Config.in 没有这几个工具的单独开关，去掉 basic set 会连带失去 `blkid`/`findfs`（`S10caos-data` 依赖它们解析 GPT 分区标签），因此保留。`CONFIG_SWAP=n` 下这些二进制调用 `swapon(2)`/`swapoff(2)` 会得到 `ENOSYS`（系统调用未编入内核），无法启用任何交换空间。`zramctl` 未选入（`BR2_PACKAGE_UTIL_LINUX_ZRAMCTL` 未设置）。
 
 ## QEMU UEFI 启动验证
 

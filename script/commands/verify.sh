@@ -19,8 +19,8 @@ cmd_verify_usage() {
   sdcard.img 内 ESP 与 boot.vfat 一致；BOOTX64.EFI/zImage 与构建产物一致
   CAOSCERTS 为普通 Linux 分区、64 MiB、FAT32、卷标 CAOSCERTS 且为空
   ESP grub.cfg 的本地/串口启动项各含完整内核命令行；无 extlinux/syslinux/mbr 残留
-  内核 .config：CONFIG_NET/MODULES 关闭、STRICT_KERNEL_RWX、RANDOMIZE_BASE、
-    GPT-only 分区、dm-crypt/AES-XTS、fbcon、禁 SOUND/MEI/I915
+  内核 .config：CONFIG_NET/MODULES/SWAP 关闭、STRICT_KERNEL_RWX、RANDOMIZE_BASE、
+    GPT-only 分区、dm-crypt/AES-XTS、fbcon、禁 SOUND/MEI/I915/ZRAM
   cryptsetup gcrypt 后端；musl nscd ENOSYS 补丁生效
   squashfs 内 caos-ca/config.toml/init 脚本存在且权限属主正确
   rootfs 无网络命令（sshd/curl/wget/wpa_supplicant/ip/ifconfig/udhcpc/route）
@@ -186,6 +186,13 @@ cmd_verify() {
         verify_kernel_option "$kernel_config" '# CONFIG_MODULES is not set' || true
         verify_kernel_option "$kernel_config" 'CONFIG_STRICT_KERNEL_RWX=y' || true
         verify_kernel_option "$kernel_config" 'CONFIG_RANDOMIZE_BASE=y' || true
+        # 禁用 swap：内核不得包含交换支持（swapon/swapoff 系统调用不存在）。
+        # 精确匹配禁用行；缺失、被写成 CONFIG_SWAP=y/m 或格式不符均判失败。
+        if grep -qE '^CONFIG_SWAP=' "$kernel_config"; then
+            fail_check "$kernel_config 中 CONFIG_SWAP 被启用: $(grep -E '^CONFIG_SWAP=' "$kernel_config" | tr '\n' ' ')"
+        fi
+        verify_kernel_option "$kernel_config" '# CONFIG_SWAP is not set' || true
+        verify_kernel_option "$kernel_config" '# CONFIG_ZRAM is not set' || true
         # 内核命令行使用 root=PARTLABEL=CAOSROOT，盘是 GPT-only
         verify_kernel_option "$kernel_config" 'CONFIG_EFI_PARTITION=y' || true
         verify_kernel_option "$kernel_config" '# CONFIG_MSDOS_PARTITION is not set' || true
@@ -309,7 +316,7 @@ cmd_verify() {
         echo "GRUB EFI file(1): $efi_file_output"
         echo
         echo "kernel config: ${kernel_config:-unknown}"
-        grep -E '^(# CONFIG_(NET|INET|IPV6|PACKET|MODULES|MSDOS_PARTITION) is not set|CONFIG_(STRICT_KERNEL_RWX|STRICT_MODULE_RWX|RANDOMIZE_BASE|EFI_PARTITION|DM_CRYPT|CRYPTO_AES|CRYPTO_XTS|DRM_FBDEV_EMULATION|DRM_SIMPLEDRM|SYSFB_SIMPLEFB|FRAMEBUFFER_CONSOLE|FRAMEBUFFER_CONSOLE_DETECT_PRIMARY)=y)$' \
+        grep -E '^(# CONFIG_(NET|INET|IPV6|PACKET|MODULES|MSDOS_PARTITION|SWAP|ZRAM) is not set|CONFIG_(STRICT_KERNEL_RWX|STRICT_MODULE_RWX|RANDOMIZE_BASE|EFI_PARTITION|DM_CRYPT|CRYPTO_AES|CRYPTO_XTS|DRM_FBDEV_EMULATION|DRM_SIMPLEDRM|SYSFB_SIMPLEFB|FRAMEBUFFER_CONSOLE|FRAMEBUFFER_CONSOLE_DETECT_PRIMARY)=y)$' \
             "$kernel_config" 2>/dev/null || true
         echo "cryptsetup crypto backend: gcrypt (userspace; AF_ALG is unavailable with CONFIG_NET=n)"
         echo
