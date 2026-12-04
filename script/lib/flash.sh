@@ -45,9 +45,14 @@ find_partition_by_label() {
 
 # assert_min_size NODE BYTES DESC
 assert_min_size() {
-    local node=$1 min_bytes=$2 desc=$3
+    local node=$1 min_bytes=$2 desc=$3 actual_bytes
     need blockdev
-    [ "$(blockdev --getsize64 "$node")" -ge "$min_bytes" ] \
+    actual_bytes="$(blockdev --getsize64 "$node")" \
+        || die 1 "无法读取$desc容量: $node"
+    case "$actual_bytes" in
+        ''|*[!0-9]*) die 1 "读取到无效的$desc容量（$actual_bytes）: $node" ;;
+    esac
+    [ "$actual_bytes" -ge "$min_bytes" ] \
         || die 1 "$desc 小于预期大小（$(numfmt --to=iec -- "$min_bytes" 2>/dev/null || printf '%s 字节' "$min_bytes")）: $node"
 }
 
