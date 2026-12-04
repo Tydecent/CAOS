@@ -303,7 +303,13 @@ mod tests {
 
     /// Write a PEM CSR.  The flags select the dangerous cases the CA must
     /// refuse: a request to be a CA, and an extension outside the allowlist.
-    fn write_csr(path: &Path, common_name: &str, sans: &[&str], is_ca: bool, extended_key_usage: bool) {
+    fn write_csr(
+        path: &Path,
+        common_name: &str,
+        sans: &[&str],
+        is_ca: bool,
+        extended_key_usage: bool,
+    ) {
         let key = KeyPair::generate().expect("generate requester key");
         let mut params =
             CertificateParams::new(sans.iter().map(|san| san.to_string()).collect::<Vec<_>>())
@@ -368,13 +374,7 @@ mod tests {
     fn rejects_a_csr_that_asks_for_a_ca_certificate() {
         let ca = test_ca();
         let csr_path = ca.temp.path().join("ca-requester.csr");
-        write_csr(
-            &csr_path,
-            "rogue.example",
-            &["rogue.example"],
-            true,
-            false,
-        );
+        write_csr(&csr_path, "rogue.example", &["rogue.example"], true, false);
 
         let error = sign_csr(
             &ca.config,
