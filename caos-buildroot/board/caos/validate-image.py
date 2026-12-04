@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Validate the CAOS disk image's pure-GPT/UEFI-ESP layout.
 
-Usage: validate-image.py <sdcard.img> <boot.vfat> <certs.vfat>
+Usage: validate-image.py <sdcard.img> <boot.vfat> <public.vfat>
 
 This intentionally checks the on-disk structures rather than trusting the
 genimage configuration.  It rejects a hybrid MBR, BIOS boot code, a missing
 GPT backup header, non-ESP CAOSBOOT, wrong partition names/sizes, legacy GPT
 bootable attributes, a non-FAT32 ESP, a data partition with contents, or a
-CAOSCERTS partition that is not an empty FAT32 volume with the expected label.
+CAOSPUBLIC partition that is not an empty FAT32 volume with the expected label.
 """
 
 from __future__ import annotations
@@ -245,20 +245,20 @@ def validate_fat_partition(
 def main() -> None:
     if len(sys.argv) != 4:
         print(
-            f"usage: {sys.argv[0]} <sdcard.img> <boot.vfat> <certs.vfat>",
+            f"usage: {sys.argv[0]} <sdcard.img> <boot.vfat> <public.vfat>",
             file=sys.stderr,
         )
         raise SystemExit(2)
 
     image_path = Path(sys.argv[1])
     vfat_path = Path(sys.argv[2])
-    certs_vfat_path = Path(sys.argv[3])
+    public_vfat_path = Path(sys.argv[3])
     if not image_path.is_file():
         fail(f"image not found: {image_path}")
     if not vfat_path.is_file():
         fail(f"ESP image not found: {vfat_path}")
-    if not certs_vfat_path.is_file():
-        fail(f"CAOSCERTS image not found: {certs_vfat_path}")
+    if not public_vfat_path.is_file():
+        fail(f"CAOSPUBLIC image not found: {public_vfat_path}")
 
     blob = image_path.read_bytes()
     if len(blob) < 4 * MIB:
@@ -284,7 +284,7 @@ def main() -> None:
         ("CAOSBOOT", ESP_GUID, 64 * MIB),
         ("CAOSROOT", LINUX_GUID, 64 * MIB),
         ("CAOSDATA", LINUX_GUID, 128 * MIB),
-        ("CAOSCERTS", LINUX_GUID, 64 * MIB),
+        ("CAOSPUBLIC", LINUX_GUID, 64 * MIB),
     ]
     for part, (name, type_guid, size) in zip(partitions, expected):
         if part["name"] != name:
@@ -305,8 +305,8 @@ def main() -> None:
         ):
             fail(f"{name} lies outside the GPT usable range")
 
-    boot, rootfs, data, certs = partitions
-    for part, name in ((boot, "CAOSBOOT"), (certs, "CAOSCERTS")):
+    boot, rootfs, data, public = partitions
+    for part, name in ((boot, "CAOSBOOT"), (public, "CAOSPUBLIC")):
         if part["attributes"] != 0:
             fail(f"{name} has legacy GPT attributes set: 0x{int(part['attributes']):x}")
 
@@ -325,7 +325,7 @@ def main() -> None:
         blob, boot, "CAOSBOOT", vfat_path, require_empty=False
     )
     validate_fat_partition(
-        blob, certs, "CAOSCERTS", certs_vfat_path, require_empty=True
+        blob, public, "CAOSPUBLIC", public_vfat_path, require_empty=True
     )
 
     print(f"image:        {image_path} ({len(blob)} bytes)")
@@ -340,7 +340,7 @@ def main() -> None:
     print("ESP:          FAT32 label CAOSBOOT, 64 MiB")
     print("rootfs:       squashfs superblock present")
     print("CAOSDATA:     all zero, no LUKS header")
-    print("CAOSCERTS:    FAT32 label CAOSCERTS, 64 MiB, empty, Linux data partition")
+    print("CAOSPUBLIC:   FAT32 label CAOSPUBLIC, 64 MiB, empty, Linux data partition")
 
 
 if __name__ == "__main__":

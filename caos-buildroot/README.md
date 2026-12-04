@@ -31,10 +31,10 @@ caos-buildroot/
     ├── users.txt            # caos 用户：UID/GID 1000，home /mnt/ca-data，禁止直接登录
     ├── grub-builtin.cfg     # 嵌入 BOOTX64.EFI：按 FAT 卷标 CAOSBOOT 定位 ESP
     ├── grub.cfg             # ESP 上的启动菜单（本地 console / 串口 115200 两项）
-    ├── genimage.cfg         # GPT 布局：CAOSBOOT/CAOSROOT/CAOSDATA/CAOSCERTS
+    ├── genimage.cfg         # GPT 布局：CAOSBOOT/CAOSROOT/CAOSDATA/CAOSPUBLIC
     ├── post-build.sh        # 钩子 1：权限固化 + 气隙政策检查
     ├── post-fakeroot.sh     # 钩子 2：属主落盘、删除 /etc/network
-    ├── post-image.sh        # 钩子 3：生成 boot.vfat/certs.vfat，genimage 组出 sdcard.img
+    ├── post-image.sh        # 钩子 3：生成 boot.vfat/public.vfat，genimage 组出 sdcard.img
     ├── validate-image.py    # sdcard.img 布局复验器（解析 GPT/MBR/FAT，不信任 genimage 配置）
     ├── patches/
     │   └── musl/            # 全局补丁：nscd ENOSYS（背景见 docs/design.md）
@@ -53,7 +53,7 @@ Buildroot 依次执行三个钩子（路径在 `configs/caos_defconfig` 注册�
 
 1. **`post-build.sh`**（打包前，普通用户）——固化定制文件权限，校验 `/usr/bin/caos-ca` 存在且静态链接、`config.toml` 契约值，拒绝 rootfs 中出现网络命令（ssh/curl/wget/ip/ifconfig/ping/nc 等）或网络 init 脚本。
 2. **`post-fakeroot.sh`**（fakeroot 内）——校验 caos 用户 UID/GID 1000，设置属主（`caos-ca` 归 root、`/mnt/ca-data` 归 caos、`config.toml` 0444、`/etc/shadow` 0600），删除 `etc/network`。
-3. **`post-image.sh`**（镜像生成后）——制作 64 MiB FAT32 ESP（卷标 `CAOSBOOT`）和空的 64 MiB FAT32 `CAOSCERTS` 卷，用 mtools 填充 ESP（`\EFI\BOOT\BOOTX64.EFI`、`grub.cfg`、`\zImage`），再按 `genimage.cfg` 组出 `sdcard.img`。无需 root 权限，不挂载任何镜像。
+3. **`post-image.sh`**（镜像生成后）——制作 64 MiB FAT32 ESP（卷标 `CAOSBOOT`）和空的 64 MiB FAT32 `CAOSPUBLIC` 卷，用 mtools 填充 ESP（`\EFI\BOOT\BOOTX64.EFI`、`grub.cfg`、`\zImage`），再按 `genimage.cfg` 组出 `sdcard.img`。无需 root 权限，不挂载任何镜像。
 
 ## 分区与启动契约
 
@@ -64,7 +64,7 @@ GPT 分区名和 FAT 卷标是跨文件契约，改布局时相关文件要同�
 | `CAOSBOOT`（FAT 卷标） | `grub-builtin.cfg` 的 `search --label` 定位 ESP |
 | `CAOSROOT`（PARTLABEL） | `grub.cfg` 内核参数 `root=PARTLABEL=CAOSROOT` |
 | `CAOSDATA`（PARTLABEL） | `S10caos-data` 定位待格式化的 LUKS2 分区 |
-| `CAOSCERTS`（PARTLABEL + 卷标） | 操作员手动挂载导出公开证书 |
+| `CAOSPUBLIC`（PARTLABEL + 卷标） | 操作员手动挂载，与外界交换 CSR、签发结果与导出物 |
 
 完整布局与启动链见 [docs/design.md](../docs/design.md#镜像布局与启动链)。
 

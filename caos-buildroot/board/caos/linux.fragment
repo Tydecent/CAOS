@@ -106,7 +106,8 @@ CONFIG_SHUFFLE_PAGE_ALLOCATOR=y
 # --- No swap ---------------------------------------------------------------
 # Memory pages must never reach swap storage.  CONFIG_SWAP=n also removes the
 # swapon/swapoff syscalls, so no userspace tool can enable a swap device,
-# swapfile or zram swap at runtime.  Unrelated to swap: the FAT32 CAOSCERTS
-# partition is a public-certificate export partition, not swap space.
+# swapfile or zram swap at runtime.  Unrelated to swap: the FAT32 CAOSPUBLIC
+# partition is the exchange partition for CSRs and signed certificates, not
+# swap space.
 # CONFIG_SWAP is not set
 # CONFIG_ZRAM is not set

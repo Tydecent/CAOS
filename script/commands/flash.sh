@@ -78,11 +78,11 @@ cmd_flash() {
     [ "$image_bytes" -ge "$min_bytes" ] || die 1 "镜像小于预期分区布局（>= 321 MiB），拒绝烧录: $IMAGE_PATH"
 
     # ---- 分区处理策略 ----
-    local boot_part root_part data_part certs_part action
+    local boot_part root_part data_part public_part action
     boot_part="$(find_partition_by_label "$device" CAOSBOOT)"
     root_part="$(find_partition_by_label "$device" CAOSROOT)"
     data_part="$(find_partition_by_label "$device" CAOSDATA)"
-    certs_part="$(find_partition_by_label "$device" CAOSCERTS)"
+    public_part="$(find_partition_by_label "$device" CAOSPUBLIC)"
 
     if [ -n "$data_part" ]; then
         log "[CAOS][flash] 检测到证书数据分区: $data_part"
@@ -113,12 +113,12 @@ cmd_flash() {
     fi
 
     if [ "$action" = "keep" ]; then
-        if [ -z "$certs_part" ]; then
-            log "[CAOS][flash] 注意: 目标盘没有 CAOSCERTS 分区（旧 3 分区布局）。"
-            log "[CAOS][flash] --keep 不修改 GPT，本次只更新 CAOSBOOT/CAOSROOT；CAOSCERTS 不会出现。"
+        if [ -z "$public_part" ]; then
+            log "[CAOS][flash] 注意: 目标盘没有 CAOSPUBLIC 分区（旧 3 分区布局）。"
+            log "[CAOS][flash] --keep 不修改 GPT，本次只更新 CAOSBOOT/CAOSROOT；CAOSPUBLIC 不会出现。"
             log "[CAOS][flash] 需要该分区时，请先备份 CAOSDATA，再用 --erase 全盘重写并恢复（见 docs/operations.md）。"
         else
-            log "[CAOS][flash] 保留 CAOSCERTS 分区（$certs_part），不写入该分区。"
+            log "[CAOS][flash] 保留 CAOSPUBLIC 分区（$public_part），不写入该分区。"
         fi
     fi
 

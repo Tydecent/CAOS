@@ -15,7 +15,7 @@ script/
 └── commands/
     ├── doctor.sh       # 环境体检（工具、Rust target、Buildroot 树、output 可写）
     ├── build.sh        # Stage 1-3/5：Rust 静态二进制 → defconfig → 全量构建 → 状态落盘
-    ├── verify.sh       # Stage 4：GPT/ESP/CAOSCERTS/内核策略/rootfs 全量验收（只读）
+    ├── verify.sh       # Stage 4：GPT/ESP/CAOSPUBLIC/内核策略/rootfs 全量验收（只读）
     ├── package.sh      # dist/ 打包（镜像产物 + SHA256SUMS + build-info）
     ├── clean.sh        # 清理构建状态（默认保留 dl/）
     ├── flash.sh        # 烧录（整盘断言、CAOSDATA 保留/擦除、二次确认、--dry-run）

@@ -8,6 +8,7 @@ mod crypto;
 mod error;
 mod export;
 mod secure;
+mod sign;
 mod store;
 mod util;
 mod verify;

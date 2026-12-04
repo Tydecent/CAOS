@@ -94,7 +94,7 @@ top_usage() {
 子命令:
   doctor    环境体检（工具、Rust target、Buildroot 树、output 可写性）
   build     构建 Rust 静态二进制 + Buildroot 镜像（原 Stage 1-3/5）
-  verify    只读验收：GPT/ESP/CAOSCERTS/内核策略/rootfs（原 Stage 4，不触发构建）
+  verify    只读验收：GPT/ESP/CAOSPUBLIC/内核策略/rootfs（原 Stage 4，不触发构建）
   package   打包镜像产物 + SHA256SUMS + build-info 到 dist/
   clean     清理构建状态（默认保留 dl/ 下载缓存；--all 连缓存一起清）
   flash     把 sdcard.img 烧录到整盘设备（保留/擦除 CAOSDATA，二次确认）

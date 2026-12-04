@@ -12,7 +12,8 @@ use crate::config::Config;
 use crate::crypto::prompt_new_root_passphrase;
 use crate::error::{Error, Result};
 use crate::export::{export_certificate, CertificateStatus};
-use crate::store::{self, RuntimeLock};
+use crate::sign;
+use crate::store::{self, KeySource, RuntimeLock};
 use crate::util::normalize_serial;
 use crate::verify;
 
@@ -21,12 +22,14 @@ pub fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Init => initialize(&config),
         Command::Issue { cn, sans } => issue(&config, &cn, &sans),
+        Command::Sign { csr, out } => sign(&config, &csr, &out),
         Command::List => list(&config),
         Command::Revoke { serial } => revoke(&config, &serial),
         Command::Export {
             serial,
             destination,
-        } => export(&config, &serial, &destination),
+            key,
+        } => export(&config, &serial, &destination, key.as_deref()),
         Command::Verify => run_verify(&config),
     }
 }
@@ -137,6 +140,30 @@ fn issue(config: &Config, common_name: &str, sans: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn sign(config: &Config, csr: &Path, destination: &Path) -> Result<()> {
+    let _lock = RuntimeLock::acquire(config, true)?;
+    let now = now_utc()?;
+    ensure_reasonable_clock(now)?;
+
+    if !config.intermediate_key_path().is_file() {
+        return Err(Error::NotInitialized(config.data_dir.clone()));
+    }
+
+    let outcome = sign::sign_csr(config, now, csr, destination)?;
+    println!("Certificate signed from a certificate signing request.");
+    println!("  serial:       {}", outcome.serial);
+    println!("  common name:  {}", outcome.common_name);
+    if !outcome.san.is_empty() {
+        println!("  san:          {}", outcome.san.join(", "));
+    }
+    println!("  expires:      {}", outcome.not_after);
+    println!("  certificate:  {}", outcome.certificate.display());
+    println!("  stored copy:  {}", outcome.stored_certificate.display());
+    println!();
+    println!("The private key stays with the requester; this CA holds no copy of it.");
+    Ok(())
+}
+
 fn list(config: &Config) -> Result<()> {
     let _lock = RuntimeLock::acquire(config, false)?;
     store::require_initialized(config)?;
@@ -188,16 +215,31 @@ fn revoke(config: &Config, serial: &str) -> Result<()> {
     Ok(())
 }
 
-fn export(config: &Config, serial: &str, destination: &Path) -> Result<()> {
-    let _lock = RuntimeLock::acquire(config, false)?;
+fn export(
+    config: &Config,
+    serial: &str,
+    destination: &Path,
+    key_destination: Option<&Path>,
+) -> Result<()> {
+    // Exporting a private key appends to the audit chain, so the exclusive lock
+    // is required even though the CA database itself is not modified.
+    let _lock = RuntimeLock::acquire(config, true)?;
     let now = now_utc()?;
-    let outcome = export_certificate(config, serial, destination, now)?;
+    let outcome = export_certificate(config, serial, destination, key_destination, now)?;
 
     println!("Certificate exported.");
     println!("  serial:       {}", outcome.serial);
     println!("  status:       {}", outcome.status);
     println!("  expires:      {}", outcome.not_after);
+    println!("  key source:   {}", outcome.key_source);
     println!("  certificate:  {}", outcome.certificate.display());
+    match &outcome.private_key {
+        Some(path) => println!("  private key:  {}", path.display()),
+        None if outcome.key_source == KeySource::Csr => {
+            println!("  private key:  none; the key belongs to the requester")
+        }
+        None => println!("  private key:  not exported"),
+    }
     match outcome.status {
         CertificateStatus::Revoked => {
             let revoked_at = outcome.revoked_at.as_deref().unwrap_or("an unknown time");
@@ -214,7 +256,10 @@ fn export(config: &Config, serial: &str, destination: &Path) -> Result<()> {
         CertificateStatus::Active => {}
     }
     println!();
-    println!("Only the public certificate is exported; the private key stays in the CA database.");
+    if outcome.private_key.is_some() {
+        println!("The exported private key is no longer protected by the CA database;");
+        println!("treat the destination as secret material and remove it once deployed.");
+    }
     println!("Use `caos-ca verify` and the revocation list to assess current validity.");
     Ok(())
 }

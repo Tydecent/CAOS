@@ -14,7 +14,7 @@ use crate::clock::ensure_reasonable_clock;
 use crate::config::Config;
 use crate::crypto::validate_envelope;
 use crate::error::{Error, Result};
-use crate::store;
+use crate::store::{self, KeySource};
 use crate::util::{
     normalize_serial, read_public_file, require_private_mode, serial_hex, sha256_file,
 };
@@ -181,6 +181,11 @@ pub fn verify(config: &Config, now: OffsetDateTime) -> Result<VerifyReport> {
             )));
         }
         check_certificate_time(&certificate, &format!("issued certificate {serial}"))?;
+        if issued.key_source == KeySource::Csr {
+            // The requester keeps the private key; there is nothing local to
+            // match.  Hash, serial, signature and validity are still checked.
+            continue;
+        }
         let key_path = store::issued_key_path(config, &serial);
         require_private_mode(&key_path)?;
         let leaf_key = store::read_secret_file(&key_path)?;
@@ -225,7 +230,7 @@ mod tests {
     use std::path::Path;
     use std::sync::OnceLock;
 
-    use rcgen::{CertificateParams, KeyPair};
+    use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair};
     use tempfile::TempDir;
     use time::{Duration, OffsetDateTime};
     use x509_parser::pem::parse_x509_pem;
@@ -238,6 +243,7 @@ mod tests {
     use crate::ca;
     use crate::clock::build_timestamp;
     use crate::config::Config;
+    use crate::sign;
     use crate::store;
 
     const CA_NAME: &str = "CAOS Verify Test CA";
@@ -354,6 +360,34 @@ mod tests {
         assert_eq!(report.revoked_certificates, 1);
         // init + two issues + one revocation
         assert_eq!(report.audit_entries, 4);
+    }
+
+    #[test]
+    fn verifies_a_csr_signed_certificate_without_a_local_private_key() {
+        let ca = fresh_ca();
+        fs::create_dir_all(&ca.config.runtime_dir).expect("create runtime directory");
+        let key = KeyPair::generate().expect("generate requester key");
+        let mut params =
+            CertificateParams::new(vec!["csr.example".to_string()]).expect("certificate params");
+        let mut name = DistinguishedName::new();
+        name.push(DnType::CommonName, "csr.example");
+        params.distinguished_name = name;
+        let request = params.serialize_request(&key).expect("serialize request");
+        let csr_path = ca.config.runtime_dir.join("requester.csr");
+        fs::write(&csr_path, request.pem().expect("CSR PEM")).expect("write CSR");
+
+        let signed = sign::sign_csr(
+            &ca.config,
+            OffsetDateTime::now_utc(),
+            &csr_path,
+            &ca.config.runtime_dir.join("requester.crt"),
+        )
+        .expect("sign the CSR");
+        assert!(!store::issued_key_path(&ca.config, &signed.serial).exists());
+
+        let report = verify(&ca.config, OffsetDateTime::now_utc())
+            .expect("a CSR-signed certificate verifies without a local private key");
+        assert_eq!(report.issued_certificates, 3);
     }
 
     #[test]

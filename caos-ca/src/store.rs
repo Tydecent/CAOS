@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -37,6 +38,30 @@ pub struct IssuedCertificate {
     pub not_after: String,
     pub issued_at: String,
     pub certificate_sha256: String,
+    /// Where the private key of this certificate lives.  Records written before
+    /// this field existed are read as `ca`.
+    #[serde(default)]
+    pub key_source: KeySource,
+}
+
+/// Who holds the private key of an issued certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeySource {
+    /// The CA generated the key pair; `issued/<serial>.key` holds the private key.
+    #[default]
+    Ca,
+    /// The key pair belongs to the requester; the CA never saw the private key.
+    Csr,
+}
+
+impl fmt::Display for KeySource {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Ca => "ca",
+            Self::Csr => "csr",
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

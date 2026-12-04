@@ -19,7 +19,9 @@ use crate::config::Config;
 use crate::crypto::encrypt_root_key;
 use crate::error::{Error, Result};
 use crate::secure::SecretVec;
-use crate::store::{self, CaMetadata, CaRecord, IssuedCertificate, RevocationList, FORMAT_VERSION};
+use crate::store::{
+    self, CaMetadata, CaRecord, IssuedCertificate, KeySource, RevocationList, FORMAT_VERSION,
+};
 use crate::util::{serial_hex, sha256_hex, write_new_file, PRIVATE_FILE_MODE, PUBLIC_FILE_MODE};
 
 const ROOT_CA_DAYS: i64 = 20 * 365;
@@ -43,7 +45,7 @@ pub struct IssueOutcome {
 }
 
 /// Generate a serial from the operating system CSPRNG.
-fn random_serial(existing: &HashSet<String>) -> Result<([u8; 16], String)> {
+pub(crate) fn random_serial(existing: &HashSet<String>) -> Result<([u8; 16], String)> {
     let rng = SystemRandom::new();
     for _ in 0..64 {
         let mut bytes = [0_u8; 16];
@@ -100,7 +102,7 @@ fn base_ca_params(
     Ok(params)
 }
 
-fn validate_common_name(cn: &str) -> Result<String> {
+pub(crate) fn validate_common_name(cn: &str) -> Result<String> {
     let trimmed = cn.trim();
     if trimmed.is_empty() {
         return Err(Error::InvalidInput(
@@ -139,8 +141,104 @@ fn key_matches_certificate(key: &KeyPair, certificate_pem: &[u8], description: &
     Ok(())
 }
 
-fn certificate_pem_bytes(certificate: &rcgen::Certificate) -> Vec<u8> {
+/// Check that a PEM private key belongs to a PEM certificate.
+pub(crate) fn key_pem_matches_certificate(
+    key_pem: &[u8],
+    certificate_pem: &[u8],
+    description: &str,
+) -> Result<()> {
+    let key_text = std::str::from_utf8(key_pem)
+        .map_err(|_| Error::Verification(format!("{description} key is not UTF-8 PEM")))?;
+    let key = Zeroizing::new(KeyPair::from_pem(key_text).map_err(|error| {
+        Error::Verification(format!("cannot parse {description} key: {error}"))
+    })?);
+    key_matches_certificate(&key, certificate_pem, description)
+}
+
+pub(crate) fn certificate_pem_bytes(certificate: &rcgen::Certificate) -> Vec<u8> {
     certificate.pem().into_bytes()
+}
+
+/// Load the intermediate CA signing key from the CA database.
+pub(crate) fn load_intermediate_key(config: &Config) -> Result<Zeroizing<KeyPair>> {
+    let key_pem = store::read_secret_file(&config.intermediate_key_path())?;
+    let key_pem = std::str::from_utf8(key_pem.as_slice())
+        .map_err(|_| Error::Integrity("intermediate CA key is not valid UTF-8 PEM".into()))?;
+    Ok(Zeroizing::new(KeyPair::from_pem(key_pem)?))
+}
+
+/// Build the issuer used for every end-entity certificate.  The key is checked
+/// against the recorded intermediate certificate before it is used.
+pub(crate) fn intermediate_issuer<'k>(
+    config: &Config,
+    intermediate_key: &'k KeyPair,
+) -> Result<Issuer<'static, &'k KeyPair>> {
+    let certificate_pem_bytes = store::read_public_cert(config, &config.intermediate_cert_path())?;
+    let certificate_pem = std::str::from_utf8(&certificate_pem_bytes).map_err(|_| {
+        Error::Integrity("intermediate CA certificate is not valid UTF-8 PEM".into())
+    })?;
+    key_matches_certificate(intermediate_key, &certificate_pem_bytes, "intermediate CA")?;
+    Ok(Issuer::from_ca_cert_pem(certificate_pem, intermediate_key)?)
+}
+
+/// End-entity certificate parameters shared by `issue` and `sign`: never a CA,
+/// `digitalSignature` only, serverAuth/clientAuth, and a validity window that
+/// never outlives the intermediate CA.
+pub(crate) fn leaf_params(
+    common_name: &str,
+    sans: &[String],
+    serial: [u8; 16],
+    now: OffsetDateTime,
+    ca_not_after: OffsetDateTime,
+) -> Result<(CertificateParams, OffsetDateTime, OffsetDateTime)> {
+    let not_before = checked_seconds(now, -CERT_BACKDATE_SECONDS)?;
+    let requested_not_after = checked_days(now, LEAF_DAYS)?;
+    let not_after = requested_not_after.min(ca_not_after);
+    if not_after <= not_before {
+        return Err(Error::InvalidInput(
+            "the intermediate CA is no longer valid for issuing certificates".into(),
+        ));
+    }
+
+    let mut params = CertificateParams::new(sans.to_vec())?;
+    params.distinguished_name = ca_distinguished_name(common_name);
+    params.serial_number = Some(SerialNumber::from_slice(&serial));
+    params.is_ca = IsCa::ExplicitNoCa;
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![
+        ExtendedKeyUsagePurpose::ServerAuth,
+        ExtendedKeyUsagePurpose::ClientAuth,
+    ];
+    params.not_before = not_before;
+    params.not_after = not_after;
+    params.use_authority_key_identifier_extension = true;
+    Ok((params, not_before, not_after))
+}
+
+/// Everything needed to record one issued end-entity certificate.
+pub(crate) struct Issuance<'a> {
+    pub(crate) serial: &'a str,
+    pub(crate) common_name: &'a str,
+    pub(crate) sans: &'a [String],
+    pub(crate) not_before: OffsetDateTime,
+    pub(crate) not_after: OffsetDateTime,
+    pub(crate) issued_at: String,
+    pub(crate) certificate_pem: &'a [u8],
+    pub(crate) key_source: KeySource,
+}
+
+pub(crate) fn issued_record(issuance: Issuance<'_>) -> Result<IssuedCertificate> {
+    Ok(IssuedCertificate {
+        serial: issuance.serial.to_string(),
+        common_name: issuance.common_name.to_string(),
+        subject: format!("CN={},O=CAOS", issuance.common_name),
+        san: issuance.sans.to_vec(),
+        not_before: format_timestamp(issuance.not_before)?,
+        not_after: format_timestamp(issuance.not_after)?,
+        issued_at: issuance.issued_at,
+        certificate_sha256: sha256_hex(issuance.certificate_pem),
+        key_source: issuance.key_source,
+    })
 }
 
 /// Initialize the CA database.  The caller must already hold the exclusive
@@ -260,45 +358,12 @@ pub fn issue(
     let known_serials = store::all_known_serials(&metadata, &revocations);
     let (serial, serial_hex) = random_serial(&known_serials)?;
 
-    let intermediate_cert_pem_bytes =
-        store::read_public_cert(config, &config.intermediate_cert_path())?;
-    let intermediate_cert_pem =
-        std::str::from_utf8(&intermediate_cert_pem_bytes).map_err(|_| {
-            Error::Integrity("intermediate CA certificate is not valid UTF-8 PEM".into())
-        })?;
-    let intermediate_key_pem = store::read_secret_file(&config.intermediate_key_path())?;
-    let intermediate_key_pem = std::str::from_utf8(intermediate_key_pem.as_slice())
-        .map_err(|_| Error::Integrity("intermediate CA key is not valid UTF-8 PEM".into()))?;
-    let intermediate_key = Zeroizing::new(KeyPair::from_pem(intermediate_key_pem)?);
-    key_matches_certificate(
-        &intermediate_key,
-        &intermediate_cert_pem_bytes,
-        "intermediate CA",
-    )?;
-    let issuer = Issuer::from_ca_cert_pem(intermediate_cert_pem, &*intermediate_key)?;
+    let intermediate_key = load_intermediate_key(config)?;
+    let issuer = intermediate_issuer(config, &intermediate_key)?;
 
-    let not_before = checked_seconds(now, -CERT_BACKDATE_SECONDS)?;
-    let requested_not_after = checked_days(now, LEAF_DAYS)?;
     let ca_not_after = parse_timestamp(&metadata.intermediate.not_after)?;
-    let not_after = requested_not_after.min(ca_not_after);
-    if not_after <= not_before {
-        return Err(Error::InvalidInput(
-            "the intermediate CA is no longer valid for issuing certificates".into(),
-        ));
-    }
-
-    let mut params = CertificateParams::new(sans.to_vec())?;
-    params.distinguished_name = ca_distinguished_name(&common_name);
-    params.serial_number = Some(SerialNumber::from_slice(&serial));
-    params.is_ca = IsCa::ExplicitNoCa;
-    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    params.extended_key_usages = vec![
-        ExtendedKeyUsagePurpose::ServerAuth,
-        ExtendedKeyUsagePurpose::ClientAuth,
-    ];
-    params.not_before = not_before;
-    params.not_after = not_after;
-    params.use_authority_key_identifier_extension = true;
+    let (params, not_before, not_after) =
+        leaf_params(&common_name, sans, serial, now, ca_not_after)?;
 
     let leaf_key = Zeroizing::new(KeyPair::generate()?);
     let certificate = params.signed_by(&*leaf_key, &issuer)?;
@@ -315,17 +380,16 @@ pub fn issue(
     }
 
     let not_after_text = format_timestamp(not_after)?;
-    let issued_at = format_timestamp(now)?;
-    let record = IssuedCertificate {
-        serial: serial_hex.clone(),
-        common_name: common_name.clone(),
-        subject: format!("CN={common_name},O=CAOS"),
-        san: sans.to_vec(),
-        not_before: format_timestamp(not_before)?,
-        not_after: not_after_text.clone(),
-        issued_at,
-        certificate_sha256: sha256_hex(&cert_pem),
-    };
+    let record = issued_record(Issuance {
+        serial: &serial_hex,
+        common_name: &common_name,
+        sans,
+        not_before,
+        not_after,
+        issued_at: format_timestamp(now)?,
+        certificate_pem: &cert_pem,
+        key_source: KeySource::Ca,
+    })?;
 
     let mut metadata = metadata;
     metadata.issued.push(record);

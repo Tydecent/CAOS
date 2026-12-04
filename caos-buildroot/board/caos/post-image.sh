@@ -6,8 +6,9 @@
 #                 \EFI\BOOT\BOOTX64.EFI, \EFI\BOOT\grub.cfg and \zImage
 # p2  CAOSROOT  squashfs read-only root filesystem
 # p3  CAOSDATA  empty partition for a LUKS2 container created on first boot
-# p4  CAOSCERTS 64 MiB empty FAT32 partition for public certificate exchange
-#               (plain Linux data partition, never an ESP)
+# p4  CAOSPUBLIC 64 MiB empty FAT32 exchange partition: CSRs in, signed
+#               certificates and exported keys out (plain Linux data partition,
+#               never an ESP)
 #
 # No root privilege is required.  The ESP is populated with mtools without
 # mounting it; genimage writes a standard GPT (with only its protective MBR)
@@ -19,7 +20,7 @@ IMAGES_DIR="${1:?IMAGES_DIR argument required}"
 BOARD_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 BOOT_IMG="$IMAGES_DIR/boot.vfat"
-CERTS_IMG="$IMAGES_DIR/certs.vfat"
+PUBLIC_IMG="$IMAGES_DIR/public.vfat"
 DISK_IMG="$IMAGES_DIR/sdcard.img"
 ROOT_IMG="$IMAGES_DIR/rootfs.squashfs"
 KERNEL_IMG="$IMAGES_DIR/bzImage"
@@ -42,18 +43,18 @@ rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR/genimage-root" "$WORK_DIR/genimage-tmp"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-rm -f "$BOOT_IMG" "$CERTS_IMG" "$DISK_IMG"
+rm -f "$BOOT_IMG" "$PUBLIC_IMG" "$DISK_IMG"
 
 # Create the 64 MiB FAT32 EFI System Partition.  The volume label is also the
 # handle used by the embedded GRUB script to locate the ESP on any disk number.
 truncate -s 64M "$BOOT_IMG"
 mkfs.vfat -F 32 -n CAOSBOOT "$BOOT_IMG" >/dev/null
 
-# Create the empty 64 MiB FAT32 certificate-exchange partition.  It is a plain
-# data partition (GPT type L) and intentionally contains no files: private keys
-# and issued certificates never ship inside sdcard.img.
-truncate -s 64M "$CERTS_IMG"
-mkfs.vfat -F 32 -n CAOSCERTS "$CERTS_IMG" >/dev/null
+# Create the empty 64 MiB FAT32 exchange partition.  It is a plain data
+# partition (GPT type L) and intentionally contains no files: private keys and
+# issued certificates never ship inside sdcard.img.
+truncate -s 64M "$PUBLIC_IMG"
+mkfs.vfat -F 32 -n CAOSPUBLIC "$PUBLIC_IMG" >/dev/null
 
 # Populate the ESP without mounting.  UEFI removable-media boot uses the fixed
 # path \EFI\BOOT\BOOTX64.EFI; GRUB loads the adjacent grub.cfg, which then boots
@@ -87,7 +88,7 @@ fi
 echo "CAOS post-image: generated $DISK_IMG"
 echo "  boot scheme:           x86_64 UEFI (GRUB EFI + GPT/ESP)"
 echo "  boot.vfat size:        $(stat -c '%s' "$BOOT_IMG") bytes"
-echo "  certs.vfat size:       $(stat -c '%s' "$CERTS_IMG") bytes"
+echo "  public.vfat size:      $(stat -c '%s' "$PUBLIC_IMG") bytes"
 echo "  rootfs.squashfs size:  $(stat -c '%s' "$ROOT_IMG") bytes"
 echo "  sdcard.img size:       $(stat -c '%s' "$DISK_IMG") bytes"
 echo "  sdcard.img sha256:     $(sha256sum "$DISK_IMG" | cut -d' ' -f1)"

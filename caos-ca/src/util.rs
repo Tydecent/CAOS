@@ -105,6 +105,35 @@ pub fn write_atomic_file(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     result
 }
 
+/// Validate a user-supplied destination path for a file that must be created.
+pub fn validate_destination_path(path: &Path) -> Result<()> {
+    if path.as_os_str().is_empty() {
+        return Err(Error::InvalidInput(
+            "destination path must not be empty".into(),
+        ));
+    }
+    if path.file_name().is_none() {
+        return Err(Error::InvalidInput(format!(
+            "destination path {} does not name a file",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Refuse a destination that already exists.  Symlinks count as existing, so a
+/// dangling link cannot be used to redirect a write somewhere else.
+pub fn require_absent_path(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Err(Error::InvalidInput(format!(
+            "destination {} already exists; refusing to overwrite",
+            path.display()
+        ))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(Error::io(path, error)),
+    }
+}
+
 /// Enforce private permissions on an existing file.
 pub fn require_private_mode(path: &Path) -> Result<()> {
     let metadata = fs::metadata(path).at(path)?;

@@ -16,16 +16,16 @@ sudo ./manage.sh flash /dev/sdX --dry-run                # 只打印 dd 命令
 
 默认使用 `output/images/sdcard.img`，可用 `--image PATH` 指定其他镜像。检测到已有 `CAOSDATA` 证书数据分区时，会询问保留、擦除或取消（`--keep`/`--erase` 可跳过交互）：
 
-- **保留**：只更新 ESP 和根文件系统，GPT、CAOSDATA 与 CAOSCERTS 都不会被写入；
+- **保留**：只更新 ESP 和根文件系统，GPT、CAOSDATA 与 CAOSPUBLIC 都不会被写入；
 - **擦除**：重写整盘并清空 CAOSDATA。
 
-`--keep` 不修改 GPT。目标介质如果是旧的三分区布局（没有 `CAOSCERTS`），命令会明确提示：本次只更新 CAOSBOOT/CAOSROOT，p4 不会出现。要让旧介质获得 `CAOSCERTS`，按[旧介质升级与 CAOSCERTS](#旧介质升级与-caoscerts) 操作。命令还会要求再次输入目标设备路径确认（`--yes` 跳过；非交互模式必须显式提供 `--keep|--erase` 与 `--yes`）。烧录后安全弹出介质再拔出。
+`--keep` 不修改 GPT。目标介质如果是旧的三分区布局（没有 `CAOSPUBLIC`），命令会明确提示：本次只更新 CAOSBOOT/CAOSROOT，p4 不会出现。要让旧介质获得 `CAOSPUBLIC`，按[旧介质升级与 CAOSPUBLIC](#旧介质升级与-caospublic) 操作。命令还会要求再次输入目标设备路径确认（`--yes` 跳过；非交互模式必须显式提供 `--keep|--erase` 与 `--yes`）。烧录后安全弹出介质再拔出。
 
-### 旧介质升级与 CAOSCERTS
+### 旧介质升级与 CAOSPUBLIC
 
-新镜像的 p3 仍是 128 MiB，但 p2 缩小后其起始偏移从 193 MiB 前移到 129 MiB，p4 追加在 p3 之后。因此无法在保留 CAOSDATA 的同时只追加分区：`--keep` 刻意不重写 GPT，旧介质继续使用 3 分区布局，系统更新不受影响，但不会有 `CAOSCERTS`。
+新镜像的 p3 仍是 128 MiB，但 p2 缩小后其起始偏移从 193 MiB 前移到 129 MiB，p4 追加在 p3 之后。因此无法在保留 CAOSDATA 的同时只追加分区：`--keep` 刻意不重写 GPT，旧介质继续使用 3 分区布局，系统更新不受影响，但不会有 `CAOSPUBLIC`。
 
-需要 `CAOSCERTS` 时，在**离线且已备份**的前提下执行整盘迁移：
+需要 `CAOSPUBLIC` 时，在**离线且已备份**的前提下执行整盘迁移：
 
 1. 在可信主机上备份整个 p3（LUKS header 和数据都在其中）：
 
@@ -201,31 +201,39 @@ caos-ca v0.1.0 Commit c33f14a (2026-11-03T15:17:31Z)
 ├── integrity.json                  # CA 文件 SHA-256 完整性清单（0600）
 └── issued/
     ├── <32-hex-serial>.crt
-    └── <32-hex-serial>.key
+    └── <32-hex-serial>.key         # 仅本机生成密钥的证书（key_source = ca）
 /mnt/ca-data/audit/audit.jsonl      # append-only JSONL 审计日志（0600）
 /etc/caos-ca/config.toml            # 只读配置（0444）
 /run/caos-ca/                       # tmpfs：锁文件与启动校验日志
 ```
 
-### 证书导出分区（CAOSCERTS）
+`metadata.json` 的每条签发记录带 `key_source` 字段：`ca` 表示密钥由本机生成、`issued/<serial>.key` 存在；`csr` 表示证书由 CSR 签发，私钥在申请方手里，本机没有对应 `.key`。缺少该字段的旧记录按 `ca` 处理。
 
-p4 是镜像自带的 64 MiB FAT32 数据分区，GPT 名称和 FAT 卷标都是 `CAOSCERTS`。它不是 ESP，系统**不会自动挂载**；需要导出证书时由 root 手动挂载。FAT32 未加密，只应存放公开证书，不要放私钥或口令。
+### 交换分区（CAOSPUBLIC）
+
+p4 是镜像自带的 64 MiB FAT32 数据分区，GPT 名称和 FAT 卷标都是 `CAOSPUBLIC`。它不是 ESP，系统**不会自动挂载**，由 root 手动挂载。它是这台设备与外界交换数据的唯一渠道：外部把 CSR 放进来，内部把签发结果和 `export` 的导出物放回去。
+
+FAT32 未加密、不承载 Unix 权限，因此这个分区按敏感介质管理：
+
+- 只放 CSR、签发结果和 `export` 的导出物；不要放 CA 私钥、LUKS 口令或根私钥口令；
+- 挂载选项用 `uid/gid=1000` 与 `umask=0077`，把可见范围限制在 `caos` 用户；
+- 介质离开设备前删除已取走的私钥文件，卸载后再拔出。
 
 ```bash
 # root console：先识别分区（依硬件为 /dev/sda4、/dev/mmcblk0p4 等）
-blkid -t PARTLABEL=CAOSCERTS -o device
+blkid -t PARTLABEL=CAOSPUBLIC -o device
 # 若 PARTLABEL 查询不可用，可退回文件系统卷标
-blkid -L CAOSCERTS 2>/dev/null || true
+blkid -L CAOSPUBLIC 2>/dev/null || true
 
-mkdir -p /mnt/ca-certs
-mount -t vfat -o rw,nodev,nosuid,noexec,uid=1000,gid=1000,umask=0077 /dev/sdX4 /mnt/ca-certs
+mkdir -p /mnt/ca-public
+mount -t vfat -o rw,nodev,nosuid,noexec,uid=1000,gid=1000,umask=0077 /dev/sdX4 /mnt/ca-public
 ```
 
-挂载选项把分区属主映射为 `caos`（UID/GID 1000），并以 `0700` 遮蔽其他用户，因此 `caos-ca export` 可以直接写入。导出完成后先 `sync` 再卸载，避免 FAT 元数据未落盘：
+挂载选项把分区属主映射为 `caos`（UID/GID 1000），并以 `0700` 遮蔽其他用户，因此 `caos-ca sign` 与 `caos-ca export` 可以直接写入。FAT32 不保存文件的 `0600`/`0644` 权限位，导出私钥的保密性由挂载选项和物理管控承担。操作完成后先 `sync` 再卸载，避免 FAT 元数据未落盘：
 
 ```bash
 sync
-umount /mnt/ca-certs
+umount /mnt/ca-public
 ```
 
 如果目标机不挂载 p4，也可以把整个介质接到离线工作站读写该 FAT32 分区；不要在未备份的情况下格式化它。
@@ -252,11 +260,44 @@ Certificate issued.
 - 序列号是 `ring::SystemRandom` 生成的 128-bit 随机正整数；拒绝自增、时间戳等可预测来源，并在签发前对全部已知序列号查重。
 - 证书/私钥文件权限分别为 `0644`/`0600`。
 
+### 签名 CSR
+
+申请方自己生成密钥对并提交 PEM CSR，CA 只负责签发终端证书，私钥不进入这台设备：
+
+```bash
+# 先把 CAOSPUBLIC 挂载到 /mnt/ca-public（见上节），再以 caos 用户执行
+caos-ca sign --csr /mnt/ca-public/requester.csr --out /mnt/ca-public/requester.crt
+```
+
+输出示例：
+
+```text
+Certificate signed from a certificate signing request.
+  serial:       5b0c1f7a4d2e9c3068ab77c1d4e05f92
+  common name:  requester.example
+  san:          requester.example, 192.0.2.20
+  expires:      2027-10-31T06:19:12.516335279Z
+  certificate:  /mnt/ca-public/requester.crt
+  stored copy:  /mnt/ca-data/db/issued/5b0c1f7a4d2e9c3068ab77c1d4e05f92.crt
+
+The private key stays with the requester; this CA holds no copy of it.
+```
+
+- `--csr` 与 `--out` 都由操作员手动指定；`--out` 必须不存在（`O_EXCL`），证书权限 `0644`。
+- CSR 必须是 `CERTIFICATE REQUEST` PEM 块且自签名有效，否则拒绝签发。
+- 只签终端证书：证书的 KU/EKU、有效期、序列号生成与 `issue` 完全一致（`digitalSignature`、`serverAuth`/`clientAuth`、365 天且不超过中间 CA 到期时间、128-bit 随机序列号），`is_ca` 为 `ExplicitNoCa`。
+- CSR 中的 CN 必填且只能有一个；SAN 只接受 DNS 名称与 IP 地址。
+- CSR 请求的扩展只接受三种：`subjectAltName`、不含 `keyCertSign`/`cRLSign` 的 `keyUsage`、`CA:FALSE` 的 `basicConstraints`。请求成为 CA、请求签发/吊销权限，或携带其他扩展的 CSR 一律拒绝。
+- 签发记录写入 `metadata.json`，`key_source` 为 `csr`，`issued/` 下只有 `.crt` 没有 `.key`；审计链追加一条 `sign-csr` 记录。
+- 失败时不会留下只存在于数据库之外的证书：`--out` 已写入而后续步骤失败时会被删除。
+
 ### 导出
 
 ```bash
-# 先把 CAOSCERTS 挂载到 /mnt/ca-certs（见上节），再以 caos 用户执行
-caos-ca export 1d7f6fffa85b6370d3f51c16f95fbed2 /mnt/ca-certs/1d7f6fffa85b6370d3f51c16f95fbed2.crt
+# 先把 CAOSPUBLIC 挂载到 /mnt/ca-public（见上节），再以 caos 用户执行
+caos-ca export 1d7f6fffa85b6370d3f51c16f95fbed2 \
+    /mnt/ca-public/1d7f6fffa85b6370d3f51c16f95fbed2.crt \
+    --key /mnt/ca-public/1d7f6fffa85b6370d3f51c16f95fbed2.key
 ```
 
 输出示例：
@@ -266,18 +307,23 @@ Certificate exported.
   serial:       1d7f6fffa85b6370d3f51c16f95fbed2
   status:       active
   expires:      2027-10-31T06:19:12.516335279Z
-  certificate:  /mnt/ca-certs/1d7f6fffa85b6370d3f51c16f95fbed2.crt
+  key source:   ca
+  certificate:  /mnt/ca-public/1d7f6fffa85b6370d3f51c16f95fbed2.crt
+  private key:  /mnt/ca-public/1d7f6fffa85b6370d3f51c16f95fbed2.key
 
-Only the public certificate is exported; the private key stays in the CA database.
+The exported private key is no longer protected by the CA database;
+treat the destination as secret material and remove it once deployed.
 Use `caos-ca verify` and the revocation list to assess current validity.
 ```
 
 - `<序列号>` 使用与 `revoke` 相同的规范化和校验规则：可带 `0x` 前缀或冒号，内部转为 32 位小写十六进制；只接受 `metadata.json` 中已登记的签发证书。
-- 只复制 `issued/<serial>.crt` 的公开 PEM 内容。私钥 `issued/<serial>.key` 不会被读取、复制或修改。
-- 导出前获取共享运行锁，并执行 `require_initialized` 与 `check_integrity`；同时校验证书文件与元数据记录的 SHA-256 一致。
-- 目标文件必须不存在。已存在时命令失败且不覆盖；父目录不存在或不可写时返回包含路径的 I/O 错误。
+- 证书写入 `<PATH>`（`0644`）。给出 `--key <PATH>` 时同时把 `issued/<serial>.key` 写入该路径（`0600`），并在写入前校验私钥与证书公钥匹配；省略 `--key` 时只导出证书，输出 `private key: not exported`。
+- `key_source` 为 `csr` 的证书本机没有私钥：此时带 `--key` 会报错，只导出证书时输出 `private key: none; the key belongs to the requester`。
+- 导出前获取排他运行锁，并执行 `require_initialized` 与 `check_integrity`；同时校验证书文件与元数据记录的 SHA-256 一致。
+- 两个目标文件都必须不存在。已存在时命令失败且不覆盖；任一步骤失败都会删除本次已写入的文件，不留半截密钥。
+- 导出私钥会向审计链追加一条 `export-key` 记录；只导出证书不写审计日志，也不改变 CA 数据。
 - `status` 为 `active` / `expired` / `revoked`。过期或已吊销证书仍可导出（文件保留用于审计），但命令会打印警告；**成功导出不代表证书当前有效**。
-- 导出不会写入审计日志，也不改变 CA 数据。
+- 导出到 FAT32 时文件权限位不被保留，私钥的保密性靠挂载选项（`uid/gid=1000`、`umask=0077`）与介质管控实现。
 
 ### 列表
 
@@ -336,7 +382,7 @@ Verification successful.
 - `integrity.json` 中根/中间证书、根密钥密文、中间私钥、元数据、吊销列表的 SHA-256 和大小；
 - 根证书自签名；中间证书由根证书签名；根/中间均为 CA；证书时间有效；
 - 中间私钥与中间证书公钥匹配；
-- 每个已签发证书的 SHA-256、序列号、由中间 CA 签名、未过期、私钥匹配、权限受限；
+- 每个已签发证书的 SHA-256、序列号、由中间 CA 签名、未过期、权限受限；`key_source` 为 `csr` 的证书跳过本地私钥匹配（私钥在申请方手里），其余校验照常；
 - 吊销列表只引用已签发序列号且无重复；
 - 私有文件权限无 group/other 访问；
 - 审计 JSONL 的 SHA-256 链、`time_source=system_clock`、时间戳有序且不在未来。

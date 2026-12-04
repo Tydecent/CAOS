@@ -53,14 +53,20 @@ ls /sys/class/net 2>/dev/null || echo "no network class"
 - 根 CA 口令、Argon2 派生密钥使用 `zeroize::Zeroizing`。
 - 程序不使用 `unwrap()`/`expect()` 处理用户输入、文件 IO 或密码学错误（单元测试代码除外）。
 
-`CAOSCERTS`（p4）是未加密的 FAT32 公开证书导出分区，与 Linux swap 交换空间无关，只用于存放公开证书。`caos-ca export` 只读取 `db/issued/<serial>.crt` 并写入用户指定路径，不读取或复制对应私钥；导出成功后仍应把它当作公开材料管理，不要写入私钥、口令或未公开数据。
+`CAOSPUBLIC`（p4）是未加密的 FAT32 交换分区，与 Linux swap 交换空间无关。它是这台设备与外界交换数据的唯一渠道：CSR 从这里进入，签发结果与 `export` 的导出物从这里离开，因此它会承载终端私钥。
+
+- `caos-ca export` 读取 `db/issued/<serial>.crt`，在给出 `--key` 时还读取并复制 `db/issued/<serial>.key`；私钥以 `0600` 创建，导出前校验它与证书公钥匹配，失败时清理已写入的文件。
+- `key_source` 为 `csr` 的证书本机没有私钥，`export` 只导出证书并明确说明私钥在申请方手里。
+- 导出私钥会向审计链追加 `export-key` 记录；`sign` 追加 `sign-csr` 记录。
+- FAT32 不承载 Unix 权限，导出私钥的保密性由挂载选项（`uid/gid=1000`、`umask=0077`）与介质管控实现：导出完成后应尽快把私钥部署到目标设备并从介质上删除，介质离开受控环境前不得遗留私钥。
+- CA 私钥（根、中间）只在 LUKS2 数据分区中，`export` 不会导出它们；不要把 CA 私钥、LUKS 口令或根私钥口令写到 p4。
 
 ## 审计日志
 
 格式为每行一个 JSON 对象：
 
 ```json
-{"prev_hash":"...64 hex...","hash":"...64 hex...","timestamp":"RFC3339","action":"init|issue|revoke","serial":"...","subject":"...","time_source":"system_clock"}
+{"prev_hash":"...64 hex...","hash":"...64 hex...","timestamp":"RFC3339","action":"init|issue|sign-csr|revoke|export-key","serial":"...","subject":"...","time_source":"system_clock"}
 ```
 
 哈希输入是固定字段顺序的紧凑 JSON：

@@ -13,11 +13,11 @@ cmd_verify_usage() {
 用法: ./manage.sh verify [--json]
 
 只读验收（不构建）：
-  sdcard.img / boot.vfat / certs.vfat / rootfs.squashfs / bootx64.efi 存在
-  grub-script-check 通过；validate-image.py GPT/ESP/CAOSCERTS 布局校验
+  sdcard.img / boot.vfat / public.vfat / rootfs.squashfs / bootx64.efi 存在
+  grub-script-check 通过；validate-image.py GPT/ESP/CAOSPUBLIC 布局校验
   EFI 为 PE32+ 且内嵌 CAOSBOOT 查找与 grub.cfg 加载脚本
   sdcard.img 内 ESP 与 boot.vfat 一致；BOOTX64.EFI/zImage 与构建产物一致
-  CAOSCERTS 为普通 Linux 分区、64 MiB、FAT32、卷标 CAOSCERTS 且为空
+  CAOSPUBLIC 为普通 Linux 分区、64 MiB、FAT32、卷标 CAOSPUBLIC 且为空
   ESP grub.cfg 的本地/串口启动项各含完整内核命令行；无 extlinux/syslinux/mbr 残留
   内核 .config：CONFIG_NET/MODULES/SWAP 关闭、STRICT_KERNEL_RWX、RANDOMIZE_BASE、
     GPT-only 分区、dm-crypt/AES-XTS、fbcon、禁 SOUND/MEI/I915/ZRAM
@@ -46,11 +46,11 @@ cmd_verify() {
     # ---- 前置产物（缺失 → 3，提示先 build）----
     [ -s "$SDCARD_IMAGE" ]  || die 3 "$SDCARD_IMAGE 未生成，先运行 ./manage.sh build"
     [ -s "$BOOT_IMAGE" ]    || die 3 "$BOOT_IMAGE 未生成，先运行 ./manage.sh build"
-    [ -s "$CERTS_IMAGE" ]   || die 3 "$CERTS_IMAGE 未生成，先运行 ./manage.sh build"
+    [ -s "$PUBLIC_IMAGE" ]  || die 3 "$PUBLIC_IMAGE 未生成，先运行 ./manage.sh build"
     [ -s "$ROOTFS_IMAGE" ]  || die 3 "$ROOTFS_IMAGE 未生成，先运行 ./manage.sh build"
     [ -s "$EFI_IMAGE" ]     || die 3 "$EFI_IMAGE 未生成，先运行 ./manage.sh build"
 
-    need python3 "validate-image.py（GPT/ESP/CAOSCERTS 校验）"
+    need python3 "validate-image.py（GPT/ESP/CAOSPUBLIC 校验）"
     need unsquashfs "rootfs 验收"
     need file "PE32+ / 静态链接校验"
     need grep "配置检查"
@@ -77,12 +77,12 @@ cmd_verify() {
         fail_check "GRUB embedded/ESP 脚本解析失败"
     fi
 
-    # ---- 2. validate-image.py GPT/ESP/CAOSCERTS 布局 ----
+    # ---- 2. validate-image.py GPT/ESP/CAOSPUBLIC 布局 ----
     local layout_txt="$OUTPUT_DIR/verification/image-layout.txt"
-    if python3 "$VALIDATOR" "$SDCARD_IMAGE" "$BOOT_IMAGE" "$CERTS_IMAGE" | tee "$layout_txt"; then
-        check_pass "validate-image.py GPT/ESP/CAOSCERTS 布局校验通过"
+    if python3 "$VALIDATOR" "$SDCARD_IMAGE" "$BOOT_IMAGE" "$PUBLIC_IMAGE" | tee "$layout_txt"; then
+        check_pass "validate-image.py GPT/ESP/CAOSPUBLIC 布局校验通过"
     else
-        fail_check "validate-image.py GPT/ESP/CAOSCERTS 布局校验失败（详见 $layout_txt）"
+        fail_check "validate-image.py GPT/ESP/CAOSPUBLIC 布局校验失败（详见 $layout_txt）"
     fi
 
     # ---- 3. EFI 应用 ----

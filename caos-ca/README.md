@@ -1,6 +1,6 @@
 # caos-ca
 
-CAOS 气隙证书颁发系统的命令行工具：在没有网络栈的机器上离线完成根 CA / 中间 CA 初始化、终端证书签发、吊销、公开证书导出与完整性校验。产物是静态链接的 `x86_64-unknown-linux-musl` ELF，作为 `/usr/bin/caos-ca` 装入 CAOS 镜像。
+CAOS 气隙证书颁发系统的命令行工具：在没有网络栈的机器上离线完成根 CA / 中间 CA 初始化、终端证书签发、CSR 签名、吊销、证书与私钥导出、完整性校验。产物是静态链接的 `x86_64-unknown-linux-musl` ELF，作为 `/usr/bin/caos-ca` 装入 CAOS 镜像。
 
 ## 构建
 
@@ -39,11 +39,14 @@ runtime_dir = "/run/caos-ca"
 | 命令 | 作用 |
 | --- | --- |
 | `init` | 创建根 CA 与中间 CA；交互式设置根私钥口令（至少 12 字符）。每个数据目录只能执行一次。 |
-| `issue --cn <NAME> [--san <DNS/IP>]...` | 用中间 CA 签发终端证书；`--san` 可重复，接受 DNS 名称或 IP。 |
+| `issue --cn <NAME> [--san <DNS/IP>]...` | 用中间 CA 签发终端证书并生成密钥对；`--san` 可重复，接受 DNS 名称或 IP。 |
+| `sign --csr <FILE> --out <PATH>` | 用中间 CA 签发 CSR 中的公钥；私钥留在申请方。`--out` 必须不存在。 |
 | `list` | 列出已签发证书的序列号、CN、到期时间和状态。 |
 | `revoke --serial <HEX>` | 按序列号吊销证书。 |
-| `export <SERIAL> <PATH>` | 导出已签发证书公开的 PEM；目标文件必须不存在。 |
+| `export <SERIAL> <PATH> [--key <PATH>]` | 导出已签发证书的 PEM；`--key` 同时导出本机生成的私钥。两个目标文件都必须不存在。 |
 | `verify` | 校验完整性清单、证书链、密钥匹配、文件权限、审计链和系统时钟。 |
+
+`sign` 只签终端证书：序列号、有效期、KU/EKU 与 `issue` 一致；CSR 必须自签名有效，CN 必填且唯一，SAN 只接受 DNS 名称与 IP，请求成为 CA、请求签发/吊销权限或携带其他扩展的 CSR 会被拒绝。签发记录的 `key_source` 为 `csr`，`issued/` 下不写 `.key`。
 
 序列号接受 `0x` 前缀、冒号和空格，内部统一为 32 位小写十六进制；宽于 128 位的值会被拒绝。
 
@@ -64,7 +67,7 @@ runtime_dir = "/run/caos-ca"
 ├── integrity.json              # 静态 CA 文件的 SHA-256 清单（0600）
 └── issued/
     ├── <32-hex-serial>.crt     # 终端证书
-    └── <32-hex-serial>.key     # 终端私钥（0600）
+    └── <32-hex-serial>.key     # 终端私钥（0600；CSR 签发的证书没有此文件）
 <data_dir>/audit/audit.jsonl    # append-only JSONL 审计日志（0600）
 ```
 
@@ -75,9 +78,9 @@ runtime_dir = "/run/caos-ca"
 - 根私钥用 Argon2id（64 MiB / 3 次迭代 / 1 lane）派生密钥，经 ChaCha20-Poly1305 加密后落盘；中间私钥保存在已解锁的加密数据分区。口令不写入数据分区或仓库。
 - 序列号来自系统 CSPRNG 的 128 位随机值，签发前对全部已知序列号查重。终端证书有效期 365 天，且不超过中间 CA 的到期时间。
 - `integrity.json` 记录根/中间证书、根私钥密文、中间私钥、元数据和吊销列表的哈希与大小；签发和吊销都会刷新它。
-- `audit.jsonl` 是 SHA-256 哈希链，`init`、`issue`、`revoke` 各追加一条记录；`verify` 校验整条链、时间戳单调性和未来时间。
+- `audit.jsonl` 是 SHA-256 哈希链，`init`、`issue`、`sign-csr`、`revoke`、`export-key` 各追加一条记录；`verify` 校验整条链、时间戳单调性和未来时间。
 - 进程启动时设置 `umask 077`、禁用 core dump、关闭 dumpable；私钥材料存放在 `mlock` 的缓冲区中并在释放前擦除。
-- `list` / `export` / `verify` 取共享锁，`init` / `issue` / `revoke` 取排他锁。
+- `list` / `verify` 取共享锁，`init` / `issue` / `sign` / `revoke` / `export` 取排他锁（`export` 导出私钥时要写审计链）。
 
 完整语义与边界见 [../docs/security-model.md](../docs/security-model.md)。
 
