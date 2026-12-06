@@ -97,7 +97,7 @@ top_usage() {
   verify    只读验收：GPT/ESP/CAOSPUBLIC/内核策略/rootfs（原 Stage 4，不触发构建）
   package   打包镜像产物 + SHA256SUMS + build-info 到 dist/
   clean     清理构建状态（默认保留 dl/ 下载缓存；--all 连缓存一起清）
-  flash     把 sdcard.img 烧录到整盘设备（保留/擦除 CAOSDATA，二次确认）
+  flash     把 sdcard.img 烧录到整盘设备（挂载检查/卸载，保留/擦除 CAOSDATA，二次确认）
   run       用 QEMU + OVMF 冒烟启动 sdcard.img（本地可选，CI 不执行）
   version   打印项目版本、git 信息与工具链版本
   release   package + 生成 RELEASE_NOTES.md 骨架 + （可选）打 git tag

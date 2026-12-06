@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# flash.sh — 可复用的烧录原语：设备识别/安全断言/按标签找分区/写入。
-# 交互流程（保留/擦除选择、二次确认）在 commands/flash.sh；本文件只放机制。
+# flash.sh — 可复用的烧录原语：设备识别/安全断言/挂载点枚举与卸载/按标签找分区/写入。
+# 交互流程（保留/擦除选择、卸载确认、二次确认）在 commands/flash.sh；本文件只放机制。
 
 # FLASH_DRY_RUN=1 时所有写入只打印命令，不执行
 FLASH_DRY_RUN="${FLASH_DRY_RUN:-0}"
@@ -28,12 +28,53 @@ assert_disk_device() {
     [ "$dtype" = "disk" ] || die 1 "必须是整盘设备（TYPE=disk），不能是分区: $dev"
 }
 
+# flash_list_mounts DEV —— 输出目标盘及其后代的挂载点，每行 "<设备>\t<挂载点>"。
+# 用 lsblk --pairs 的 key="value" 稳定格式：值里的空格等字符被转义/保留在引号内，
+# 不会因挂载点含空格而被拆错；同一设备多个挂载点在 MOUNTPOINTS 中以 \x0a 分隔。
+flash_list_mounts() {
+    local dev=$1 listing line name mps mp
+    listing="$(lsblk -nPp -o NAME,MOUNTPOINTS -- "$dev")" || return 1
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        [[ $line =~ ^NAME=\"([^\"]*)\"[[:space:]]+MOUNTPOINTS=\"([^\"]*)\"$ ]] || continue
+        name=${BASH_REMATCH[1]}
+        mps=${BASH_REMATCH[2]}
+        [ -n "$mps" ] || continue
+        while IFS= read -r mp; do
+            [ -n "$mp" ] || continue
+            printf '%s\t%s\n' "$name" "$mp"
+        done < <(printf '%b\n' "$mps")
+    done <<< "$listing"
+}
+
 # assert_not_mounted DEV —— 整盘及其任一分区均不得处于挂载状态
 assert_not_mounted() {
-    local dev=$1
-    if lsblk -nrpo MOUNTPOINTS -- "$dev" | grep -q '[^[:space:]]'; then
-        die 1 "目标盘或其分区仍已挂载，请先卸载: $dev"
-    fi
+    local dev=$1 mounts
+    mounts="$(flash_list_mounts "$dev")" || die 1 "无法读取目标设备的挂载状态: $dev"
+    [ -z "$mounts" ] || die 1 "目标盘或其分区仍已挂载，请先卸载: $dev"
+}
+
+# flash_unmount_mountpoints MOUNTPOINT... —— 正常卸载给定挂载点，子挂载先于父挂载。
+# 调用方必须先确认这些挂载点属于目标设备并已获得用户同意；任一卸载失败即返回非零。
+# 仅使用普通 umount（不接受 -f/-l），路径按字节逆序保证嵌套挂载的安全顺序。
+flash_unmount_mountpoints() {
+    [ "$#" -gt 0 ] || return 0
+    local mp
+    local -a ordered=()
+    mapfile -t ordered < <(printf '%s\n' "$@" | LC_ALL=C sort -ru)
+    for mp in "${ordered[@]}"; do
+        [ -n "$mp" ] || continue
+        case "$mp" in
+            /*) ;;
+            *)
+                log "[CAOS][flash] 无法通过 umount 卸载非路径挂载项: $mp"
+                return 1
+                ;;
+        esac
+        log "[CAOS][flash] 正常卸载: $mp"
+        umount -- "$mp" || return 1
+    done
+    return 0
 }
 
 # find_partition_by_label DEV LABEL —— 按分区标签返回设备路径，找不到输出空

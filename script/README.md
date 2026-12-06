@@ -10,15 +10,16 @@ script/
 │   ├── state.sh       # output/.state/ 读写、flock 锁、build-info.json、stage stamps、input_hash
 │   ├── buildroot.sh   # br_make()/br_defconfig() —— Buildroot 调用封装
 │   ├── verify.sh      # 验收原语：失败计数器、文件/内核配置/squashfs 权限/ESP 列表检查
-│   └── flash.sh       # 烧录原语：resolve_device/assert_disk_device/assert_not_mounted/
-│                      # find_partition_by_label/flash_keep/flash_erase（FLASH_DRY_RUN 支持）
+│   └── flash.sh       # 烧录原语：resolve_device/assert_disk_device/flash_list_mounts/
+│                      # assert_not_mounted/flash_unmount_mountpoints/find_partition_by_label/
+│                      # flash_keep/flash_erase（FLASH_DRY_RUN 支持）
 └── commands/
     ├── doctor.sh       # 环境体检（工具、Rust target、Buildroot 树、output 可写）
     ├── build.sh        # Stage 1-3/5：Rust 静态二进制 → defconfig → 全量构建 → 状态落盘
     ├── verify.sh       # Stage 4：GPT/ESP/CAOSPUBLIC/内核策略/rootfs 全量验收（只读）
     ├── package.sh      # dist/ 打包（镜像产物 + SHA256SUMS + build-info）
     ├── clean.sh        # 清理构建状态（默认保留 dl/）
-    ├── flash.sh        # 烧录（整盘断言、CAOSDATA 保留/擦除、二次确认、--dry-run）
+    ├── flash.sh        # 烧录（整盘断言、挂载检查/交互式卸载、CAOSDATA 保留/擦除、二次确认、--dry-run）
     ├── run.sh          # QEMU + OVMF 冒烟（本地可选，CI 不执行）
     ├── version.sh      # 版本与工具链信息
     └── release.sh      # package + RELEASE_NOTES.md + git tag（默认 dry-run）

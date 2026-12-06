@@ -3,8 +3,9 @@
 # 用法: ./manage.sh flash DEVICE [--image PATH] [--keep|--erase] [--yes] [--dry-run]
 #
 # 安全检查（一项不可少）:
-#   root 权限、整盘设备（TYPE=disk）、未挂载、镜像存在且 >= 321 MiB、
-#   工具齐全、检测 CAOSDATA 后选择保留/擦除、输入设备路径二次确认。
+#   root 权限、整盘设备（TYPE=disk）、挂载检查（交互模式可询问正常卸载）、
+#   镜像存在且 >= 321 MiB、工具齐全、检测 CAOSDATA 后选择保留/擦除、
+#   输入设备路径二次确认、写入前复查挂载。
 # 非交互（非 TTY）模式必须显式指定 --keep 或 --erase 和 --yes。
 
 source "$MANAGE_DIR/script/lib/flash.sh"
@@ -18,8 +19,13 @@ cmd_flash_usage() {
   --image P    镜像路径（默认 <output>/images/sdcard.img）
   --keep       保留 CAOSDATA，只更新 CAOSBOOT/CAOSROOT（不改 GPT）
   --erase      重写整盘并清空 CAOSDATA
-  --yes        跳过交互确认（非交互模式必填）
+  --yes        跳过交互确认（非交互模式必填；不代表授权卸载）
   --dry-run    只打印将执行的 dd 命令，不写入
+
+说明:
+  目标盘或其分区仍挂载时，交互模式会列出挂载点并询问是否正常卸载；
+  非交互模式与 --yes 不会自动卸载，需先手动卸载。--dry-run 不卸载、
+  不询问，发现挂载会拒绝执行。
 
 示例:
   sudo ./manage.sh flash /dev/sdX
@@ -63,7 +69,6 @@ cmd_flash() {
     local device
     device="$(resolve_device "$device_arg")"
     assert_disk_device "$device"
-    assert_not_mounted "$device"
 
     # ---- 镜像 ----
     if [ -n "$image_arg" ]; then
@@ -122,6 +127,61 @@ cmd_flash() {
         fi
     fi
 
+    # ---- 挂载状态与交互式卸载 ----
+    # 放在镜像/模式预检之后：镜像无效或用户取消策略选择时不会改动挂载状态。
+    local mount_listing
+    mount_listing="$(flash_list_mounts "$device")" || die 1 "无法读取目标设备的挂载状态: $device"
+    if [ -n "$mount_listing" ]; then
+        local node mp i
+        local -a mount_nodes=() mountpoints=()
+        while IFS=$'\t' read -r node mp; do
+            [ -n "$mp" ] || continue
+            mount_nodes+=("$node")
+            mountpoints+=("$mp")
+        done <<< "$mount_listing"
+
+        log "[CAOS][flash] 目标设备或其分区仍处于挂载状态: $device"
+        for i in "${!mountpoints[@]}"; do
+            log "  ${mount_nodes[$i]} -> ${mountpoints[$i]}"
+        done
+
+        if [ "$FLASH_DRY_RUN" -eq 1 ]; then
+            die 1 "dry-run 不会卸载或写入：请先手动卸载上述挂载点后重试: $device"
+        fi
+        if [ "$assume_yes" -eq 1 ] || [ ! -t 0 ]; then
+            die 1 "非交互模式或 --yes 不会自动卸载：请先手动卸载上述挂载点后重试: $device"
+        fi
+
+        # 交换分区等非路径挂载项无法用 umount 解除，不能当作普通挂载点尝试卸载。
+        for mp in "${mountpoints[@]}"; do
+            case "$mp" in
+                /*) ;;
+                *) die 1 "目标设备存在无法通过 umount 解除的挂载项: $mp。请先手动处理后重试: $device" ;;
+            esac
+        done
+
+        if ! confirm "是否尝试正常卸载这些挂载点并继续？"; then
+            die 0 "已取消：未卸载任何挂载点，也未写入。"
+        fi
+
+        # 只有在确实需要卸载且用户同意后才要求 umount。
+        need umount "卸载目标设备挂载点"
+        if ! flash_unmount_mountpoints "${mountpoints[@]}"; then
+            die 1 "卸载失败，已停止且不会写入 $device。请检查占用进程（如 fuser/lsof）或手动卸载后重试。"
+        fi
+
+        local remaining
+        remaining="$(flash_list_mounts "$device")" || die 1 "卸载后无法重新检查挂载状态: $device"
+        if [ -n "$remaining" ]; then
+            log "[CAOS][flash] 卸载后仍检测到挂载点："
+            while IFS=$'\t' read -r node mp; do
+                [ -n "$mp" ] || continue
+                log "  $node -> $mp"
+            done <<< "$remaining"
+            die 1 "卸载后仍检测到挂载点，已停止且不会写入 $device。请检查占用进程（如 fuser/lsof）或手动卸载后重试。"
+        fi
+    fi
+
     # ---- 二次确认 ----
     log "[CAOS][flash] 目标设备: $device"
     log "[CAOS][flash] 镜像文件: $IMAGE_PATH ($image_bytes bytes)"
@@ -144,6 +204,9 @@ cmd_flash() {
         read -r -p "输入设备路径 $device 以确认：" confirmation || die 1 "读取确认输入失败"
         [ "$confirmation" = "$device" ] || die 1 "设备确认不匹配，已取消。"
     fi
+
+    # 缩短卸载检查与 dd 之间的窗口：确认后、写入前再复查一次。
+    assert_not_mounted "$device"
 
     # ---- 写入 ----
     if [ "$action" = "keep" ]; then
