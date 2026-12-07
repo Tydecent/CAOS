@@ -18,7 +18,7 @@ script/
     ├── build.sh        # Stage 1-3/5：Rust 静态二进制 → defconfig → 全量构建 → 状态落盘
     ├── verify.sh       # Stage 4：GPT/ESP/CAOSPUBLIC/内核策略/rootfs 全量验收（只读）
     ├── package.sh      # dist/ 打包（镜像产物 + SHA256SUMS + build-info）
-    ├── clean.sh        # 清理构建状态（默认保留 dl/）
+    ├── clean.sh        # 清理构建缓存（含 cargo target，默认保留 dl/）
     ├── flash.sh        # 烧录（整盘断言、挂载检查/交互式卸载、CAOSDATA 保留/擦除、二次确认、--dry-run）
     ├── run.sh          # QEMU + OVMF 冒烟（本地可选，CI 不执行）
     ├── version.sh      # 版本与工具链信息
@@ -33,7 +33,7 @@ script/
 | `build` | Rust + Buildroot 构建 | 排他 | `--verify`；全局 `-j/-b/-o/-d/--clean/--skip-clippy` |
 | `verify` | 验收（只读） | 共享 | `--json` |
 | `package` | 打包 dist/ | 共享 | `--out DIR`、`--dry-run` |
-| `clean` | 清理构建状态 | 排他 | `--all`、`--dry-run` |
+| `clean` | 清理 output/ 与 cargo target | 排他 | `--all`、`--dry-run` |
 | `flash` | 烧录整盘 | 排他 | `--image/--keep/--erase/--yes/--dry-run`（需 root） |
 | `run` | QEMU 冒烟 | 无 | `--qemu/--ovmf/--memory/--dry-run`（本地可选） |
 | `version` | 版本信息 | 共享 | `--json` |

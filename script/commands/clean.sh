@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# commands/clean.sh — 清理构建状态。默认保留 output/dl 下载缓存。
+# commands/clean.sh — 清理构建缓存。默认保留 output/dl 下载缓存。
 # 用法: ./manage.sh clean [--all] [--dry-run]
 
 cmd_clean_usage() {
@@ -10,7 +10,8 @@ cmd_clean_usage() {
   --all      连同 output/dl 下载缓存（与 .state）一起清
   --dry-run  只打印将删除的路径与大小，不删除
 
-默认清理: output/{images,build,host,target,verification} 与 output/.state/stages
+默认清理: output/{images,build,host,target,verification}、output/.config、
+          output/.state/stages，以及 caos-ca/target（cargo 缓存）
 路径安全: 拒绝 /、$HOME、项目根目录及源码子目录（-o/--output 指定输出目录）
 EOF
 }
@@ -42,7 +43,7 @@ cmd_clean() {
     for t in "${_clean_targets[@]}"; do
         targets+=("$OUTPUT_DIR/$t")
     done
-    targets+=("$OUTPUT_DIR/.config")
+    targets+=("$OUTPUT_DIR/.config" "$RUST_DIR/target")
     if [ "$all" -eq 1 ]; then
         targets+=("$OUTPUT_DIR/dl" "$OUTPUT_DIR/.state")
     else
