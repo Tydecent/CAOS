@@ -61,7 +61,7 @@ caos-ca verify
 | 分区 | GPT 名称 / 文件系统 | 大小 | 内容 |
 | --- | --- | --- | --- |
 | p1 | `CAOSBOOT`，FAT32 ESP | 64 MiB | `\EFI\BOOT\BOOTX64.EFI`、`\EFI\BOOT\grub.cfg`、`\zImage` |
-| p2 | `CAOSROOT`，squashfs | 128 MiB | 只读根文件系统 |
+| p2 | `CAOSROOT`，squashfs | 64 MiB | 只读根文件系统 |
 | p3 | `CAOSDATA`，构建时留空 | 128 MiB | 首次启动手工 LUKS2 格式化 |
 | p4 | `CAOSPUBLIC`，FAT32 | 64 MiB | 与外界交换的唯一渠道：外部放入 CSR，内部放回签发结果与导出物（非 ESP） |
 
