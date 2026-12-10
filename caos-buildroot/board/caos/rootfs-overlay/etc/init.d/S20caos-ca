@@ -6,7 +6,7 @@
 # as the unprivileged caos user.  At boot we create the tmpfs runtime directory
 # and, when the encrypted data partition is mounted and the CA has been
 # initialized, we run the full read-only integrity verification as caos.
-# Daily issue/list/revoke/verify operations are executed manually by the
+# Daily sign/list/revoke/verify operations are executed manually by the
 # operator (see the project README).
 
 set -u

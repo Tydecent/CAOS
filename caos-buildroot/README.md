@@ -64,7 +64,7 @@ GPT 分区名和 FAT 卷标是跨文件契约，改布局时相关文件要同�
 | `CAOSBOOT`（FAT 卷标） | `grub-builtin.cfg` 的 `search --label` 定位 ESP |
 | `CAOSROOT`（PARTLABEL） | `grub.cfg` 内核参数 `root=PARTLABEL=CAOSROOT` |
 | `CAOSDATA`（PARTLABEL） | `S10caos-data` 定位待格式化的 LUKS2 分区 |
-| `CAOSPUBLIC`（PARTLABEL + 卷标） | 操作员手动挂载，与外界交换 CSR、签发结果与导出物 |
+| `CAOSPUBLIC`（PARTLABEL + 卷标） | 操作员手动挂载，与外界交换 CSR 与证书 |
 
 完整布局与启动链见 [docs/design.md](../docs/design.md#镜像布局与启动链)。
 

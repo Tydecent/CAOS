@@ -1,4 +1,4 @@
-//! Certificate-authority lifecycle: initialization and certificate issuance.
+//! Certificate-authority lifecycle: initialization and CSR signing.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ use x509_parser::prelude::parse_x509_certificate;
 use zeroize::Zeroizing;
 
 use crate::audit;
-use crate::clock::{checked_days, checked_seconds, format_timestamp, parse_timestamp};
+use crate::clock::{checked_days, checked_seconds, format_timestamp};
 use crate::config::Config;
 use crate::crypto::encrypt_root_key;
 use crate::error::{Error, Result};
@@ -35,13 +35,6 @@ pub struct InitOutcome {
     pub root_key: PathBuf,
     pub intermediate_cert: PathBuf,
     pub intermediate_key: PathBuf,
-}
-
-pub struct IssueOutcome {
-    pub serial: String,
-    pub not_after: String,
-    pub certificate: PathBuf,
-    pub private_key: PathBuf,
 }
 
 /// Generate a serial from the operating system CSPRNG.
@@ -141,20 +134,6 @@ fn key_matches_certificate(key: &KeyPair, certificate_pem: &[u8], description: &
     Ok(())
 }
 
-/// Check that a PEM private key belongs to a PEM certificate.
-pub(crate) fn key_pem_matches_certificate(
-    key_pem: &[u8],
-    certificate_pem: &[u8],
-    description: &str,
-) -> Result<()> {
-    let key_text = std::str::from_utf8(key_pem)
-        .map_err(|_| Error::Verification(format!("{description} key is not UTF-8 PEM")))?;
-    let key = Zeroizing::new(KeyPair::from_pem(key_text).map_err(|error| {
-        Error::Verification(format!("cannot parse {description} key: {error}"))
-    })?);
-    key_matches_certificate(&key, certificate_pem, description)
-}
-
 pub(crate) fn certificate_pem_bytes(certificate: &rcgen::Certificate) -> Vec<u8> {
     certificate.pem().into_bytes()
 }
@@ -181,7 +160,7 @@ pub(crate) fn intermediate_issuer<'k>(
     Ok(Issuer::from_ca_cert_pem(certificate_pem, intermediate_key)?)
 }
 
-/// End-entity certificate parameters shared by `issue` and `sign`: never a CA,
+/// End-entity certificate parameters for `sign`: never a CA,
 /// `digitalSignature` only, serverAuth/clientAuth, and a validity window that
 /// never outlives the intermediate CA.
 pub(crate) fn leaf_params(
@@ -339,79 +318,6 @@ pub fn initialize(config: &Config, now: OffsetDateTime, passphrase: &str) -> Res
         root_key: config.root_key_path(),
         intermediate_cert: config.intermediate_cert_path(),
         intermediate_key: config.intermediate_key_path(),
-    })
-}
-
-/// Issue one end-entity certificate using the intermediate CA.
-pub fn issue(
-    config: &Config,
-    now: OffsetDateTime,
-    common_name: &str,
-    sans: &[String],
-) -> Result<IssueOutcome> {
-    let common_name = validate_common_name(common_name)?;
-    store::require_initialized(config)?;
-    store::check_integrity(config)?;
-
-    let metadata = store::load_metadata(config)?;
-    let revocations = store::load_revocations(config)?;
-    let known_serials = store::all_known_serials(&metadata, &revocations);
-    let (serial, serial_hex) = random_serial(&known_serials)?;
-
-    let intermediate_key = load_intermediate_key(config)?;
-    let issuer = intermediate_issuer(config, &intermediate_key)?;
-
-    let ca_not_after = parse_timestamp(&metadata.intermediate.not_after)?;
-    let (params, not_before, not_after) =
-        leaf_params(&common_name, sans, serial, now, ca_not_after)?;
-
-    let leaf_key = Zeroizing::new(KeyPair::generate()?);
-    let certificate = params.signed_by(&*leaf_key, &issuer)?;
-    let cert_pem = certificate_pem_bytes(&certificate);
-    let key_pem = Zeroizing::new(leaf_key.serialize_pem());
-    let key_secret = SecretVec::from_slice(key_pem.as_bytes())?;
-
-    let certificate_path = store::issued_cert_path(config, &serial_hex);
-    let private_key_path = store::issued_key_path(config, &serial_hex);
-    write_new_file(&private_key_path, key_secret.as_slice(), PRIVATE_FILE_MODE)?;
-    if let Err(error) = write_new_file(&certificate_path, &cert_pem, PUBLIC_FILE_MODE) {
-        let _ = std::fs::remove_file(&private_key_path);
-        return Err(error);
-    }
-
-    let not_after_text = format_timestamp(not_after)?;
-    let record = issued_record(Issuance {
-        serial: &serial_hex,
-        common_name: &common_name,
-        sans,
-        not_before,
-        not_after,
-        issued_at: format_timestamp(now)?,
-        certificate_pem: &cert_pem,
-        key_source: KeySource::Ca,
-    })?;
-
-    let mut metadata = metadata;
-    metadata.issued.push(record);
-    if let Err(error) = store::save_metadata(config, &metadata) {
-        let _ = std::fs::remove_file(&private_key_path);
-        let _ = std::fs::remove_file(&certificate_path);
-        return Err(error);
-    }
-    store::refresh_integrity(config, &config.ca_name, &format_timestamp(now)?)?;
-    audit::append(
-        &config.audit_file(),
-        "issue",
-        &serial_hex,
-        &format!("CN={common_name},O=CAOS"),
-        now,
-    )?;
-
-    Ok(IssueOutcome {
-        serial: serial_hex,
-        not_after: not_after_text,
-        certificate: certificate_path,
-        private_key: private_key_path,
     })
 }
 

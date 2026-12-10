@@ -270,27 +270,37 @@ mod tests {
             };
             let now = OffsetDateTime::now_utc();
             ca::initialize(&config, now, "verify-test-passphrase").expect("initialize CA");
-            let active = ca::issue(
-                &config,
-                now,
-                "active.example",
-                &["active.example".to_string()],
-            )
-            .expect("issue active certificate");
-            let revoked = ca::issue(
-                &config,
-                now,
-                "revoked.example",
-                &["revoked.example".to_string()],
-            )
-            .expect("issue revoked certificate");
-            ca::revoke(&config, now, &revoked.serial, "unspecified").expect("revoke certificate");
+            let active = sign_certificate(&temp, &config, now, "active.example");
+            let revoked = sign_certificate(&temp, &config, now, "revoked.example");
+            ca::revoke(&config, now, &revoked, "unspecified").expect("revoke certificate");
             Baseline {
                 _temp: temp,
                 config,
-                active_serial: active.serial,
+                active_serial: active,
             }
         })
+    }
+
+    /// Sign a certificate for `common_name` from a freshly generated CSR and
+    /// return its serial.
+    fn sign_certificate(temp: &TempDir, config: &Config, now: OffsetDateTime, cn: &str) -> String {
+        let key = KeyPair::generate().expect("generate requester key");
+        let mut params = CertificateParams::new(vec![cn.to_string()]).expect("certificate params");
+        let mut name = DistinguishedName::new();
+        name.push(DnType::CommonName, cn);
+        params.distinguished_name = name;
+        let request = params.serialize_request(&key).expect("serialize request");
+        let csr_path = temp.path().join(format!("{cn}.csr"));
+        fs::write(&csr_path, request.pem().expect("CSR PEM")).expect("write CSR");
+        let outcome = sign::sign_csr(
+            config,
+            now,
+            &csr_path,
+            &temp.path().join(format!("{cn}.crt")),
+        )
+        .expect("sign the certificate signing request");
+        assert!(!store::issued_key_path(config, &outcome.serial).exists());
+        outcome.serial
     }
 
     /// An isolated copy of the baseline.  Every test that mutates files gets
@@ -358,7 +368,7 @@ mod tests {
             .contains(&format!("{CA_NAME} Issuing CA")));
         assert_eq!(report.issued_certificates, 2);
         assert_eq!(report.revoked_certificates, 1);
-        // init + two issues + one revocation
+        // init + two signatures + one revocation
         assert_eq!(report.audit_entries, 4);
     }
 
@@ -479,7 +489,7 @@ mod tests {
         let ca = fresh_ca();
         let path = ca.config.audit_file();
         let contents = fs::read_to_string(&path).expect("read audit log");
-        let tampered = contents.replacen("\"action\":\"issue\"", "\"action\":\"revoke\"", 1);
+        let tampered = contents.replacen("\"action\":\"sign-csr\"", "\"action\":\"revoke\"", 1);
         assert_ne!(tampered, contents);
         fs::write(&path, tampered).expect("write tampered audit log");
 

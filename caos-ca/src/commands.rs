@@ -21,15 +21,13 @@ pub fn run(cli: Cli) -> Result<()> {
     let config = Config::load(&cli.config)?;
     match cli.command {
         Command::Init => initialize(&config),
-        Command::Issue { cn, sans } => issue(&config, &cn, &sans),
         Command::Sign { csr, out } => sign(&config, &csr, &out),
         Command::List => list(&config),
         Command::Revoke { serial } => revoke(&config, &serial),
         Command::Export {
             serial,
             destination,
-            key,
-        } => export(&config, &serial, &destination, key.as_deref()),
+        } => export(&config, &serial, &destination),
         Command::Verify => run_verify(&config),
     }
 }
@@ -122,24 +120,6 @@ fn initialize(config: &Config) -> Result<()> {
     Ok(())
 }
 
-fn issue(config: &Config, common_name: &str, sans: &[String]) -> Result<()> {
-    let _lock = RuntimeLock::acquire(config, true)?;
-    let now = now_utc()?;
-    ensure_reasonable_clock(now)?;
-
-    if !config.intermediate_key_path().is_file() {
-        return Err(Error::NotInitialized(config.data_dir.clone()));
-    }
-
-    let outcome = ca::issue(config, now, common_name, sans)?;
-    println!("Certificate issued.");
-    println!("  serial:       {}", outcome.serial);
-    println!("  expires:      {}", outcome.not_after);
-    println!("  certificate:  {}", outcome.certificate.display());
-    println!("  private key:  {}", outcome.private_key.display());
-    Ok(())
-}
-
 fn sign(config: &Config, csr: &Path, destination: &Path) -> Result<()> {
     let _lock = RuntimeLock::acquire(config, true)?;
     let now = now_utc()?;
@@ -215,17 +195,10 @@ fn revoke(config: &Config, serial: &str) -> Result<()> {
     Ok(())
 }
 
-fn export(
-    config: &Config,
-    serial: &str,
-    destination: &Path,
-    key_destination: Option<&Path>,
-) -> Result<()> {
-    // Exporting a private key appends to the audit chain, so the exclusive lock
-    // is required even though the CA database itself is not modified.
-    let _lock = RuntimeLock::acquire(config, true)?;
+fn export(config: &Config, serial: &str, destination: &Path) -> Result<()> {
+    let _lock = RuntimeLock::acquire(config, false)?;
     let now = now_utc()?;
-    let outcome = export_certificate(config, serial, destination, key_destination, now)?;
+    let outcome = export_certificate(config, serial, destination, now)?;
 
     println!("Certificate exported.");
     println!("  serial:       {}", outcome.serial);
@@ -233,12 +206,9 @@ fn export(
     println!("  expires:      {}", outcome.not_after);
     println!("  key source:   {}", outcome.key_source);
     println!("  certificate:  {}", outcome.certificate.display());
-    match &outcome.private_key {
-        Some(path) => println!("  private key:  {}", path.display()),
-        None if outcome.key_source == KeySource::Csr => {
-            println!("  private key:  none; the key belongs to the requester")
-        }
-        None => println!("  private key:  not exported"),
+    match outcome.key_source {
+        KeySource::Csr => println!("  private key:  held by the requester; this CA holds no copy"),
+        KeySource::Ca => println!("  private key:  retained in the CA database"),
     }
     match outcome.status {
         CertificateStatus::Revoked => {
@@ -256,10 +226,6 @@ fn export(
         CertificateStatus::Active => {}
     }
     println!();
-    if outcome.private_key.is_some() {
-        println!("The exported private key is no longer protected by the CA database;");
-        println!("treat the destination as secret material and remove it once deployed.");
-    }
     println!("Use `caos-ca verify` and the revocation list to assess current validity.");
     Ok(())
 }

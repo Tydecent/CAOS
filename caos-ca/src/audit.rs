@@ -285,17 +285,17 @@ mod tests {
         append(&path, "init", &"11".repeat(16), "CN=CAOS Root", now).expect("append init");
         append(
             &path,
-            "issue",
+            "sign-csr",
             &"22".repeat(16),
             "CN=host.example",
             now + time::Duration::seconds(1),
         )
-        .expect("append issue");
+        .expect("append sign-csr");
         let summary = verify_chain(&path, now + time::Duration::seconds(2)).expect("valid chain");
         assert_eq!(summary.entries, 2);
 
         let contents = fs::read_to_string(&path).expect("read audit");
-        let tampered = contents.replacen("issue", "revoke", 1);
+        let tampered = contents.replacen("sign-csr", "revoke", 1);
         fs::write(&path, tampered).expect("write tampered audit");
         assert!(verify_chain(&path, now + time::Duration::seconds(3)).is_err());
     }

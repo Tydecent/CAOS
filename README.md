@@ -1,8 +1,8 @@
 # CAOS — 气隙证书颁发机构操作系统
 
-CAOS 是一套可烧录到 x86_64 机器（SD 卡 / U 盘 / 磁盘）的气隙证书授权系统：内核与 rootfs 完全不含网络栈，证书的签发、吊销、校验都在物理 console 上离线完成。
+CAOS 是一套可烧录到 x86_64 机器（SD 卡 / U 盘 / 磁盘）的气隙证书授权系统：内核与 rootfs 完全不含网络栈，CSR 的签名、证书的吊销与校验都在物理 console 上离线完成。
 
-- **`caos-ca`**：Rust 编写的命令行 CA 工具，覆盖根/中间 CA 初始化、终端证书签发、CSR 签名、列表、吊销、证书与私钥导出、完整性校验。产物是静态链接的 `x86_64-unknown-linux-musl` ELF。
+- **`caos-ca`**：Rust 编写的命令行 CA 工具，覆盖根/中间 CA 初始化、CSR 签名、列表、吊销、证书导出、完整性校验。产物是静态链接的 `x86_64-unknown-linux-musl` ELF。
 - **Buildroot 镜像**：标准 GPT —— 64 MiB FAT32 ESP + 只读 squashfs 根 + 预留 LUKS2 数据分区 + 64 MiB FAT32 交换分区；纯 x86_64 UEFI（GRUB EFI）启动，无 Legacy BIOS/CSM。内核 `CONFIG_NET=n`，rootfs 不含网络客户端或远程登录服务。
 
 > **验证状态**：QEMU/OVMF 全流程验证（UEFI→GRUB→内核→init→login、LUKS2 格式化/打开），并在多数真实硬件上启动成功；已知华硕部分机型无法启动（见 [docs/troubleshooting.md](docs/troubleshooting.md#asus-兼容性)）。GRUB 与内核**未做 UEFI Secure Boot 签名**，部署时需关闭 Secure Boot 或自行签名。
@@ -63,24 +63,24 @@ caos-ca verify
 | p1 | `CAOSBOOT`，FAT32 ESP | 64 MiB | `\EFI\BOOT\BOOTX64.EFI`、`\EFI\BOOT\grub.cfg`、`\zImage` |
 | p2 | `CAOSROOT`，squashfs | 64 MiB | 只读根文件系统 |
 | p3 | `CAOSDATA`，构建时留空 | 128 MiB | 首次启动手工 LUKS2 格式化 |
-| p4 | `CAOSPUBLIC`，FAT32 | 64 MiB | 与外界交换的唯一渠道：外部放入 CSR，内部放回签发结果与导出物（非 ESP） |
+| p4 | `CAOSPUBLIC`，FAT32 | 64 MiB | 与外界交换的唯一渠道：承载 CSR 与签发结果（公开证书），不含私钥（非 ESP） |
 
-p3 不含 LUKS header，CA 私钥也不在镜像里。p4 是普通 Linux 数据分区（GPT 类型不是 ESP），构建时为空，不含任何 CA 私钥或证书；它是这台设备与外界交换数据的唯一渠道，运行时会承载 CSR、签发结果以及导出的终端私钥，因此按敏感介质管理。挂载选项与操作流程见 [docs/operations.md](docs/operations.md#交换分区caospublic)。布局与启动链细节见 [docs/design.md](docs/design.md#镜像布局与启动链)。
+p3 不含 LUKS header，CA 私钥也不在镜像里。p4 是普通 Linux 数据分区（GPT 类型不是 ESP），构建时为空，不含任何 CA 私钥或证书；它是这台设备与外界交换数据的唯一渠道，运行时承载 CSR 与签发结果（公开证书），不含私钥，因此按交换介质管理。挂载选项与操作流程见 [docs/operations.md](docs/operations.md#交换分区caospublic)。布局与启动链细节见 [docs/design.md](docs/design.md#镜像布局与启动链)。
 
 ## caos-ca 日常命令
 
 ```bash
 su -l -s /bin/sh caos                # CA 操作一律用 caos 用户
-caos-ca issue --cn server.example --san server.example --san 192.0.2.10
+caos-ca init                         # 设置根 CA 私钥口令
 caos-ca sign --csr /mnt/ca-public/requester.csr --out /mnt/ca-public/requester.crt
 caos-ca list
 caos-ca revoke --serial <serial>
-caos-ca export <serial> /mnt/ca-public/<serial>.crt --key /mnt/ca-public/<serial>.key
+caos-ca export <serial> /mnt/ca-public/<serial>.crt
 caos-ca verify
 caos-ca -V                           # 构建身份：<tag> Commit <hash> (<UTC 时间>)
 ```
 
-`sign` 用申请方自带的 CSR 签发终端证书，私钥留在申请方；`export` 用 `--key` 把本机生成的终端私钥一并导出（证书单独导出时省略 `--key`）。
+`sign` 用申请方自带的 CSR 签发终端证书，私钥由申请方生成并保留，本 CA 不接触终端私钥；`export` 只导出已签发的证书文件，不产生私钥文件。
 
 输出示例、数据目录契约与配置文件见 [docs/operations.md](docs/operations.md#日常操作)。
 

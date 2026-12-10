@@ -11,11 +11,11 @@ itself deliberately contains no LUKS header and no CA private keys.
 The CA tools run as the unprivileged "caos" user:
   su -l -s /bin/sh caos
   caos-ca init
-  caos-ca issue --cn host.example --san host.example
+  caos-ca sign --csr <requester.csr> --out <requester.crt>
 
 The S20caos-ca init script performs a startup integrity check with
 "caos-ca verify" when the CA has been initialized.  It does not start a
-daemon; issue, list, revoke and verify are run manually as described above.
+daemon; sign, list, revoke and verify are run manually as described above.
 
 WARNING: this image uses the Buildroot default of an empty root password on
 the local console.  Keep the machine physically controlled.  For production,

@@ -2,8 +2,8 @@
 //!
 //! The requester generates the key pair and keeps the private key.  This
 //! module only validates the request, signs it and records the resulting
-//! end-entity certificate.  Issuance primitives shared with `issue` (serial
-//! generation, intermediate issuer, validity policy) live in [`crate::ca`].
+//! end-entity certificate.  Issuance primitives (serial generation,
+//! intermediate issuer, validity policy) live in [`crate::ca`].
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};

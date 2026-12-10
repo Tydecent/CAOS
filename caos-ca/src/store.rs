@@ -597,7 +597,7 @@ mod tests {
     #[test]
     fn check_integrity_rejects_manifest_field_mismatches() {
         // `check_integrity` delegates the field validation to `load_integrity`;
-        // exercise it through the entry point used by verify and issue.
+        // exercise it through the entry point used by verify and sign.
         for (ca_name, format_version, expected) in [
             (
                 "Some Other CA",

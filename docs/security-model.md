@@ -36,14 +36,14 @@ ls /sys/class/net 2>/dev/null || echo "no network class"
 
 ## CA 文件完整性
 
-`init`/`issue`/`revoke` 后，`integrity.json` 记录静态 CA 文件的哈希；`verify` 会重新计算并与清单比较。此外 `verify` 会用成熟 crate（`x509-parser` + `ring`）验证 X.509 证书链、证书与私钥匹配，以及已签发证书的哈希/序列号/签名。
+`init`/`sign`/`revoke` 后，`integrity.json` 记录静态 CA 文件的哈希；`verify` 会重新计算并与清单比较。此外 `verify` 会用成熟 crate（`x509-parser` + `ring`）验证 X.509 证书链、中间 CA 私钥与中间证书匹配，以及已签发证书的哈希/序列号/签名。
 
 完整性清单本身没有用根密钥签名（根密钥需要口令，不应在每次只读校验时解锁）。它的安全边界是：检测意外损坏和普通篡改；如果攻击者拥有 `/mnt/ca-data` 的写权限，可以同时改写文件和清单。审计哈希链同样需要外部锚点才能防止"删除整个尾部后重新构造前缀"。生产环境应定期把 `verify` 输出与审计日志尾部哈希带到离线记账/见证系统中。
 
 ## 私钥保护
 
 - 根 CA 私钥只在 `init` 期间存在，落盘前用 Argon2id + ChaCha20-Poly1305 封装，文件 `0600`。
-- 中间 CA 私钥、终端私钥位于 LUKS2 保护的 ext4 中，文件 `0600`，所在目录 `0700`。
+- 中间 CA 私钥位于 LUKS2 保护的 ext4 中，文件 `0600`，所在目录 `0700`；历史 `ca` 记录的终端私钥同样保留在该分区。
 - 程序启动时：
   - `prctl(PR_SET_DUMPABLE, 0)`；
   - 将 `RLIMIT_CORE` soft/hard 设为 0；
@@ -53,12 +53,12 @@ ls /sys/class/net 2>/dev/null || echo "no network class"
 - 根 CA 口令、Argon2 派生密钥使用 `zeroize::Zeroizing`。
 - 程序不使用 `unwrap()`/`expect()` 处理用户输入、文件 IO 或密码学错误（单元测试代码除外）。
 
-`CAOSPUBLIC`（p4）是未加密的 FAT32 交换分区，与 Linux swap 交换空间无关。它是这台设备与外界交换数据的唯一渠道：CSR 从这里进入，签发结果与 `export` 的导出物从这里离开，因此它会承载终端私钥。
+`CAOSPUBLIC`（p4）是未加密的 FAT32 交换分区，与 Linux swap 交换空间无关。它是这台设备与外界交换数据的唯一渠道：CSR 从这里进入，签发结果与 `export` 导出的证书从这里离开。p4 只承载 CSR 与公开证书，任何时刻都不含私钥。
 
-- `caos-ca export` 读取 `db/issued/<serial>.crt`，在给出 `--key` 时还读取并复制 `db/issued/<serial>.key`；私钥以 `0600` 创建，导出前校验它与证书公钥匹配，失败时清理已写入的文件。
-- `key_source` 为 `csr` 的证书本机没有私钥，`export` 只导出证书并明确说明私钥在申请方手里。
-- 导出私钥会向审计链追加 `export-key` 记录；`sign` 追加 `sign-csr` 记录。
-- FAT32 不承载 Unix 权限，导出私钥的保密性由挂载选项（`uid/gid=1000`、`umask=0077`）与介质管控实现：导出完成后应尽快把私钥部署到目标设备并从介质上删除，介质离开受控环境前不得遗留私钥。
+- `caos-ca export` 只读取 `db/issued/<serial>.crt` 并写入目标路径；既不读取也不写出任何 `.key`，写入失败时清理已写入的文件，不留半截证书。
+- `key_source` 为 `csr` 的证书私钥在申请方手里；历史 `ca` 记录的私钥仍留在 CA 数据库中。`export` 不读取任何终端私钥。
+- `sign` 追加 `sign-csr` 记录；`export` 不写审计链（历史审计链中可能仍有 `export-key` 记录）。
+- FAT32 不承载 Unix 权限，分区内容的可见范围由挂载选项（`uid/gid=1000`、`umask=0077`）与介质管控实现：介质离开受控环境前清理已取走的证书副本。
 - CA 私钥（根、中间）只在 LUKS2 数据分区中，`export` 不会导出它们；不要把 CA 私钥、LUKS 口令或根私钥口令写到 p4。
 
 ## 审计日志
@@ -66,8 +66,10 @@ ls /sys/class/net 2>/dev/null || echo "no network class"
 格式为每行一个 JSON 对象：
 
 ```json
-{"prev_hash":"...64 hex...","hash":"...64 hex...","timestamp":"RFC3339","action":"init|issue|sign-csr|revoke|export-key","serial":"...","subject":"...","time_source":"system_clock"}
+{"prev_hash":"...64 hex...","hash":"...64 hex...","timestamp":"RFC3339","action":"init|sign-csr|revoke","serial":"...","subject":"...","time_source":"system_clock"}
 ```
+
+当前代码只追加 `init`、`sign-csr`、`revoke` 三种动作；历史审计链中可能还有更早的动作（如 `issue`、`export-key`），`verify` 对它们照常校验哈希链接、时间戳与来源。
 
 哈希输入是固定字段顺序的紧凑 JSON：
 

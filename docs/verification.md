@@ -15,7 +15,7 @@ cargo test --release --target x86_64-unknown-linux-musl
 检查点：
 
 - `file target/x86_64-unknown-linux-musl/release/caos-ca` 输出含 `statically linked`（或 `static-pie linked`）；
-- 单元测试全部通过（覆盖审计链篡改检测、根密钥封装 round-trip、mlock 缓冲区、序列号规范化、配置校验、CSR 签发与扩展策略、`export` 的 CLI 解析/证书与私钥导出/不覆盖/CSR 来源不导出私钥）。
+- 单元测试全部通过（覆盖审计链篡改检测、根密钥封装 round-trip、mlock 缓冲区、序列号规范化、配置校验、CSR 签发与扩展策略、`export` 的 CLI 解析/证书导出/不覆盖目标/审计链不追加导出动作）。
 
 ## 内核配置
 
@@ -104,14 +104,13 @@ swap 相关用户态工具：BusyBox 不含 `mkswap`/`swapon`/`swapoff` applet�
 
 1. `caos-ca init`：成功生成根/中间 CA、加密根私钥、初始审计记录；
 2. `caos-ca verify`：通过；
-3. `caos-ca issue --cn <cn> --san <dns> --san <ip>`：签发带 DNS+IP SAN 的终端证书；`openssl verify -CAfile root-ca.crt -untrusted intermediate-ca.crt leaf.crt` 返回 `OK`；
-4. `caos-ca list`：依次正确显示 `active` / `expired` / `revoked`；
-5. `caos-ca revoke --serial <serial>`：更新吊销列表并追加审计；**重复吊销必须以 `already revoked` 失败**；
-6. `caos-ca verify` 再次通过，计数与吊销一致；
-7. `caos-ca sign --csr <csr.pem> --out <cert.pem>`：签发终端证书，输出含 `serial`/`common name`/`certificate`/`stored copy`；证书由中间 CA 签名且包含 CSR 的公钥，`db/issued/<serial>.key` 不存在，`metadata.json` 中该记录 `key_source` 为 `csr`；审计链多一条 `sign-csr`；请求成为 CA 的 CSR 必须被拒绝；
-8. `caos-ca export <serial> <path> --key <key-path>`：同时导出证书与私钥，输出含 `key source: ca`、`certificate`、`private key`；导出文件与 `db/issued/<serial>.crt`、`db/issued/<serial>.key` 一致，私钥文件权限 `0600`、证书 `0644`，审计链多一条 `export-key`；
-9. 导出回归：未知序列号失败且不创建文件；证书或私钥目标已存在时失败且原文件内容不变；`key_source` 为 `csr` 的证书带 `--key` 必须失败；已吊销证书可导出但 `status` 为 `revoked` 并打印警告；
-10. 中间 CA 私钥与证书公钥哈希一致；`root-ca.key.enc` 中不含明文 `PRIVATE KEY` 字符串。
+3. `caos-ca list`：依次正确显示 `active` / `expired` / `revoked`；
+4. `caos-ca revoke --serial <serial>`：更新吊销列表并追加审计；**重复吊销必须以 `already revoked` 失败**；
+5. `caos-ca verify` 再次通过，计数与吊销一致；
+6. `caos-ca sign --csr <csr.pem> --out <cert.pem>`：签发终端证书，输出含 `serial`/`common name`/`certificate`/`stored copy`；证书由中间 CA 签名且包含 CSR 的公钥，`openssl verify -CAfile root-ca.crt -untrusted intermediate-ca.crt <cert.pem>` 返回 `OK`；`db/issued/<serial>.key` 不存在，`metadata.json` 中该记录 `key_source` 为 `csr`；审计链多一条 `sign-csr`；请求成为 CA 的 CSR 必须被拒绝；
+7. `caos-ca export <serial> <path>`：只产出证书文件，输出含 `key source`、`certificate`；导出文件与 `db/issued/<serial>.crt` 一致，证书权限 `0644`，`db/` 下不产生 `.key`，审计链不增加 `export-key`；
+8. 导出回归：未知序列号失败且不创建文件；目标已存在时失败且原文件内容不变；已吊销证书可导出但 `status` 为 `revoked` 并打印警告；
+9. 中间 CA 私钥与证书公钥哈希一致；`root-ca.key.enc` 中不含明文 `PRIVATE KEY` 字符串。
 
 ### 独立复核审计链
 

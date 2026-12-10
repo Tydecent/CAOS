@@ -213,24 +213,23 @@ caos-ca v0.1.0 Commit c33f14a (2026-11-03T15:17:31Z)
 ├── revoked.json                    # 吊销列表（0600）
 ├── integrity.json                  # CA 文件 SHA-256 完整性清单（0600）
 └── issued/
-    ├── <32-hex-serial>.crt
-    └── <32-hex-serial>.key         # 仅本机生成密钥的证书（key_source = ca）
+    └── <32-hex-serial>.crt
 /mnt/ca-data/audit/audit.jsonl      # append-only JSONL 审计日志（0600）
 /etc/caos-ca/config.toml            # 只读配置（0444）
 /run/caos-ca/                       # tmpfs：锁文件与启动校验日志
 ```
 
-`metadata.json` 的每条签发记录带 `key_source` 字段：`ca` 表示密钥由本机生成、`issued/<serial>.key` 存在；`csr` 表示证书由 CSR 签发，私钥在申请方手里，本机没有对应 `.key`。缺少该字段的旧记录按 `ca` 处理。
+`metadata.json` 的每条签发记录带 `key_source` 字段：`csr` 表示证书由 CSR 签发，私钥在申请方手里，本机没有对应 `.key`；`ca` 是历史记录，表示签发时密钥由本机生成，旧库中可能仍残留对应的 `issued/<serial>.key` 文件。缺少该字段的旧记录按 `ca` 处理。
 
 ### 交换分区（CAOSPUBLIC）
 
-p4 是镜像自带的 64 MiB FAT32 数据分区，GPT 名称和 FAT 卷标都是 `CAOSPUBLIC`。它不是 ESP，系统**不会自动挂载**，由 root 手动挂载。它是这台设备与外界交换数据的唯一渠道：外部把 CSR 放进来，内部把签发结果和 `export` 的导出物放回去。
+p4 是镜像自带的 64 MiB FAT32 数据分区，GPT 名称和 FAT 卷标都是 `CAOSPUBLIC`。它不是 ESP，系统**不会自动挂载**，由 root 手动挂载。它是这台设备与外界交换数据的唯一渠道：外部把 CSR 放进来，内部把签发结果和 `export` 导出的证书放回去。
 
 FAT32 未加密、不承载 Unix 权限，因此这个分区按敏感介质管理：
 
-- 只放 CSR、签发结果和 `export` 的导出物；不要放 CA 私钥、LUKS 口令或根私钥口令；
+- 只放 CSR、签发结果和 `export` 导出的证书；不要放 CA 私钥、LUKS 口令或根私钥口令；
 - 挂载选项用 `uid/gid=1000` 与 `umask=0077`，把可见范围限制在 `caos` 用户；
-- 介质离开设备前删除已取走的私钥文件，卸载后再拔出。
+- 介质离开设备前删除已取走的文件，卸载后再拔出。
 
 ```bash
 # root console：先识别分区（依硬件为 /dev/sda4、/dev/mmcblk0p4 等）
@@ -242,7 +241,7 @@ mkdir -p /mnt/ca-public
 mount -t vfat -o rw,nodev,nosuid,noexec,uid=1000,gid=1000,umask=0077 /dev/sdX4 /mnt/ca-public
 ```
 
-挂载选项把分区属主映射为 `caos`（UID/GID 1000），并以 `0700` 遮蔽其他用户，因此 `caos-ca sign` 与 `caos-ca export` 可以直接写入。FAT32 不保存文件的 `0600`/`0644` 权限位，导出私钥的保密性由挂载选项和物理管控承担。操作完成后先 `sync` 再卸载，避免 FAT 元数据未落盘：
+挂载选项把分区属主映射为 `caos`（UID/GID 1000），并以 `0700` 遮蔽其他用户，因此 `caos-ca sign` 与 `caos-ca export` 可以直接写入。FAT32 不保存文件的 `0600`/`0644` 权限位，分区内容的可见范围由挂载选项和物理管控承担。操作完成后先 `sync` 再卸载，避免 FAT 元数据未落盘：
 
 ```bash
 sync
@@ -250,28 +249,6 @@ umount /mnt/ca-public
 ```
 
 如果目标机不挂载 p4，也可以把整个介质接到离线工作站读写该 FAT32 分区；不要在未备份的情况下格式化它。
-
-### 签发
-
-```bash
-caos-ca issue --cn server.example --san server.example --san 192.0.2.10
-```
-
-输出示例：
-
-```text
-Certificate issued.
-  serial:       1d7f6fffa85b6370d3f51c16f95fbed2
-  expires:      2027-10-31T06:19:12.516335279Z
-  certificate:  /mnt/ca-data/db/issued/1d7f6fffa85b6370d3f51c16f95fbed2.crt
-  private key:  /mnt/ca-data/db/issued/1d7f6fffa85b6370d3f51c16f95fbed2.key
-```
-
-- `--san` 可重复，支持 DNS 名称或 IP 地址；没有 `--san` 时只写 CN，没有 SAN 扩展。给现代 TLS 客户端使用时应显式提供 `--san`。
-- 每次签发都生成新的 P-256 密钥对（中间 CA 只负责签名）。
-- 终端证书有效期 365 天，且不会超过中间 CA 的到期时间。
-- 序列号是 `ring::SystemRandom` 生成的 128-bit 随机正整数；拒绝自增、时间戳等可预测来源，并在签发前对全部已知序列号查重。
-- 证书/私钥文件权限分别为 `0644`/`0600`。
 
 ### 签名 CSR
 
@@ -298,7 +275,7 @@ The private key stays with the requester; this CA holds no copy of it.
 
 - `--csr` 与 `--out` 都由操作员手动指定；`--out` 必须不存在（`O_EXCL`），证书权限 `0644`。
 - CSR 必须是 `CERTIFICATE REQUEST` PEM 块且自签名有效，否则拒绝签发。
-- 只签终端证书：证书的 KU/EKU、有效期、序列号生成与 `issue` 完全一致（`digitalSignature`、`serverAuth`/`clientAuth`、365 天且不超过中间 CA 到期时间、128-bit 随机序列号），`is_ca` 为 `ExplicitNoCa`。
+- 只签终端证书：证书的 KU/EKU、有效期、序列号生成由本 CA 统一决定（`digitalSignature`、`serverAuth`/`clientAuth`、365 天且不超过中间 CA 到期时间、128-bit 随机序列号），`is_ca` 为 `ExplicitNoCa`。
 - CSR 中的 CN 必填且只能有一个；SAN 只接受 DNS 名称与 IP 地址。
 - CSR 请求的扩展只接受三种：`subjectAltName`、不含 `keyCertSign`/`cRLSign` 的 `keyUsage`、`CA:FALSE` 的 `basicConstraints`。请求成为 CA、请求签发/吊销权限，或携带其他扩展的 CSR 一律拒绝。
 - 签发记录写入 `metadata.json`，`key_source` 为 `csr`，`issued/` 下只有 `.crt` 没有 `.key`；审计链追加一条 `sign-csr` 记录。
@@ -309,8 +286,7 @@ The private key stays with the requester; this CA holds no copy of it.
 ```bash
 # 先把 CAOSPUBLIC 挂载到 /mnt/ca-public（见上节），再以 caos 用户执行
 caos-ca export 1d7f6fffa85b6370d3f51c16f95fbed2 \
-    /mnt/ca-public/1d7f6fffa85b6370d3f51c16f95fbed2.crt \
-    --key /mnt/ca-public/1d7f6fffa85b6370d3f51c16f95fbed2.key
+    /mnt/ca-public/1d7f6fffa85b6370d3f51c16f95fbed2.crt
 ```
 
 输出示例：
@@ -320,23 +296,20 @@ Certificate exported.
   serial:       1d7f6fffa85b6370d3f51c16f95fbed2
   status:       active
   expires:      2027-10-31T06:19:12.516335279Z
-  key source:   ca
+  key source:   csr
   certificate:  /mnt/ca-public/1d7f6fffa85b6370d3f51c16f95fbed2.crt
-  private key:  /mnt/ca-public/1d7f6fffa85b6370d3f51c16f95fbed2.key
+  private key:  held by the requester; this CA holds no copy
 
-The exported private key is no longer protected by the CA database;
-treat the destination as secret material and remove it once deployed.
 Use `caos-ca verify` and the revocation list to assess current validity.
 ```
 
 - `<序列号>` 使用与 `revoke` 相同的规范化和校验规则：可带 `0x` 前缀或冒号，内部转为 32 位小写十六进制；只接受 `metadata.json` 中已登记的签发证书。
-- 证书写入 `<PATH>`（`0644`）。给出 `--key <PATH>` 时同时把 `issued/<serial>.key` 写入该路径（`0600`），并在写入前校验私钥与证书公钥匹配；省略 `--key` 时只导出证书，输出 `private key: not exported`。
-- `key_source` 为 `csr` 的证书本机没有私钥：此时带 `--key` 会报错，只导出证书时输出 `private key: none; the key belongs to the requester`。
-- 导出前获取排他运行锁，并执行 `require_initialized` 与 `check_integrity`；同时校验证书文件与元数据记录的 SHA-256 一致。
-- 两个目标文件都必须不存在。已存在时命令失败且不覆盖；任一步骤失败都会删除本次已写入的文件，不留半截密钥。
-- 导出私钥会向审计链追加一条 `export-key` 记录；只导出证书不写审计日志，也不改变 CA 数据。
+- `export` 只产出证书文件：证书写入 `<PATH>`（`0644`），既不读取也不写出任何 `.key`。
+- `key source` 提示私钥位置：`csr` 表示私钥在申请方手里，本 CA 没有副本；`ca` 是历史记录，表示私钥仍留在 CA 数据库中。
+- 导出前获取共享运行锁，并执行 `require_initialized` 与 `check_integrity`；同时校验证书文件与元数据记录的 SHA-256 一致。
+- 目标文件必须不存在。已存在时命令失败且不覆盖；写入失败时删除本次已写入的文件，不留半截证书。
+- 导出不写审计日志，也不改变 CA 数据。
 - `status` 为 `active` / `expired` / `revoked`。过期或已吊销证书仍可导出（文件保留用于审计），但命令会打印警告；**成功导出不代表证书当前有效**。
-- 导出到 FAT32 时文件权限位不被保留，私钥的保密性靠挂载选项（`uid/gid=1000`、`umask=0077`）与介质管控实现。
 
 ### 列表
 
@@ -367,7 +340,7 @@ Certificate revoked.
 ```
 
 - 序列号可带 `0x` 前缀或冒号，内部规范化为 32 位小写十六进制。
-- 证书和私钥文件会保留以便审计；`revoked.json` 更新后 `list` 显示 `revoked`，再次吊销会报错。
+- 证书文件会保留以便审计；`revoked.json` 更新后 `list` 显示 `revoked`，再次吊销会报错。
 - 本实现没有生成 X.509 CRL/PKCS#7，而是维护 JSON 吊销列表（范围限制见 [design.md](design.md#已知限制)）。
 
 ### 校验
@@ -395,7 +368,7 @@ Verification successful.
 - `integrity.json` 中根/中间证书、根密钥密文、中间私钥、元数据、吊销列表的 SHA-256 和大小；
 - 根证书自签名；中间证书由根证书签名；根/中间均为 CA；证书时间有效；
 - 中间私钥与中间证书公钥匹配；
-- 每个已签发证书的 SHA-256、序列号、由中间 CA 签名、未过期、权限受限；`key_source` 为 `csr` 的证书跳过本地私钥匹配（私钥在申请方手里），其余校验照常；
+- 每个已签发证书的 SHA-256、序列号、由中间 CA 签名与未过期；`key_source` 为 `csr` 的证书私钥在申请方手里，本机没有可匹配的私钥，历史 `ca` 记录则继续校验本地 `.key` 与证书的匹配；
 - 吊销列表只引用已签发序列号且无重复；
 - 私有文件权限无 group/other 访问；
 - 审计 JSONL 的 SHA-256 链、`time_source=system_clock`、时间戳有序且不在未来。
