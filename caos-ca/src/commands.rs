@@ -13,7 +13,7 @@ use crate::crypto::prompt_new_root_passphrase;
 use crate::error::{Error, Result};
 use crate::export::{export_certificate, CertificateStatus};
 use crate::sign;
-use crate::store::{self, KeySource, RuntimeLock};
+use crate::store::{self, RuntimeLock};
 use crate::util::normalize_serial;
 use crate::verify;
 
@@ -206,10 +206,7 @@ fn export(config: &Config, serial: &str, destination: &Path) -> Result<()> {
     println!("  expires:      {}", outcome.not_after);
     println!("  key source:   {}", outcome.key_source);
     println!("  certificate:  {}", outcome.certificate.display());
-    match outcome.key_source {
-        KeySource::Csr => println!("  private key:  held by the requester; this CA holds no copy"),
-        KeySource::Ca => println!("  private key:  retained in the CA database"),
-    }
+    println!("  private key:  held by the requester; this CA holds no copy");
     match outcome.status {
         CertificateStatus::Revoked => {
             let revoked_at = outcome.revoked_at.as_deref().unwrap_or("an unknown time");

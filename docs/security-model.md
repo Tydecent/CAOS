@@ -43,7 +43,7 @@ ls /sys/class/net 2>/dev/null || echo "no network class"
 ## 私钥保护
 
 - 根 CA 私钥只在 `init` 期间存在，落盘前用 Argon2id + ChaCha20-Poly1305 封装，文件 `0600`。
-- 中间 CA 私钥位于 LUKS2 保护的 ext4 中，文件 `0600`，所在目录 `0700`；历史 `ca` 记录的终端私钥同样保留在该分区。
+- 中间 CA 私钥位于 LUKS2 保护的 ext4 中，文件 `0600`，所在目录 `0700`。
 - 程序启动时：
   - `prctl(PR_SET_DUMPABLE, 0)`；
   - 将 `RLIMIT_CORE` soft/hard 设为 0；
@@ -56,8 +56,8 @@ ls /sys/class/net 2>/dev/null || echo "no network class"
 `CAOSPUBLIC`（p4）是未加密的 FAT32 交换分区，与 Linux swap 交换空间无关。它是这台设备与外界交换数据的唯一渠道：CSR 从这里进入，签发结果与 `export` 导出的证书从这里离开。p4 只承载 CSR 与公开证书，任何时刻都不含私钥。
 
 - `caos-ca export` 只读取 `db/issued/<serial>.crt` 并写入目标路径；既不读取也不写出任何 `.key`，写入失败时清理已写入的文件，不留半截证书。
-- `key_source` 为 `csr` 的证书私钥在申请方手里；历史 `ca` 记录的私钥仍留在 CA 数据库中。`export` 不读取任何终端私钥。
-- `sign` 追加 `sign-csr` 记录；`export` 不写审计链（历史审计链中可能仍有 `export-key` 记录）。
+- 终端证书的私钥始终在申请方手里，本机没有副本；`export` 不读取任何终端私钥。
+- `sign` 追加 `sign-csr` 记录；`export` 不写审计链。
 - FAT32 不承载 Unix 权限，分区内容的可见范围由挂载选项（`uid/gid=1000`、`umask=0077`）与介质管控实现：介质离开受控环境前清理已取走的证书副本。
 - CA 私钥（根、中间）只在 LUKS2 数据分区中，`export` 不会导出它们；不要把 CA 私钥、LUKS 口令或根私钥口令写到 p4。
 
@@ -69,7 +69,7 @@ ls /sys/class/net 2>/dev/null || echo "no network class"
 {"prev_hash":"...64 hex...","hash":"...64 hex...","timestamp":"RFC3339","action":"init|sign-csr|revoke","serial":"...","subject":"...","time_source":"system_clock"}
 ```
 
-当前代码只追加 `init`、`sign-csr`、`revoke` 三种动作；历史审计链中可能还有更早的动作（如 `issue`、`export-key`），`verify` 对它们照常校验哈希链接、时间戳与来源。
+当前代码只追加 `init`、`sign-csr`、`revoke` 三种动作。
 
 哈希输入是固定字段顺序的紧凑 JSON：
 

@@ -219,7 +219,7 @@ caos-ca v0.1.0 Commit c33f14a (2026-11-03T15:17:31Z)
 /run/caos-ca/                       # tmpfs：锁文件与启动校验日志
 ```
 
-`metadata.json` 的每条签发记录带 `key_source` 字段：`csr` 表示证书由 CSR 签发，私钥在申请方手里，本机没有对应 `.key`；`ca` 是历史记录，表示签发时密钥由本机生成，旧库中可能仍残留对应的 `issued/<serial>.key` 文件。缺少该字段的旧记录按 `ca` 处理。
+`metadata.json` 的每条签发记录带 `key_source` 字段，固定为 `csr`：证书由 CSR 签发，私钥在申请方手里，本机没有对应 `.key`。
 
 ### 交换分区（CAOSPUBLIC）
 
@@ -305,7 +305,7 @@ Use `caos-ca verify` and the revocation list to assess current validity.
 
 - `<序列号>` 使用与 `revoke` 相同的规范化和校验规则：可带 `0x` 前缀或冒号，内部转为 32 位小写十六进制；只接受 `metadata.json` 中已登记的签发证书。
 - `export` 只产出证书文件：证书写入 `<PATH>`（`0644`），既不读取也不写出任何 `.key`。
-- `key source` 提示私钥位置：`csr` 表示私钥在申请方手里，本 CA 没有副本；`ca` 是历史记录，表示私钥仍留在 CA 数据库中。
+- `key source` 固定为 `csr`：私钥在申请方手里，本 CA 没有副本。
 - 导出前获取共享运行锁，并执行 `require_initialized` 与 `check_integrity`；同时校验证书文件与元数据记录的 SHA-256 一致。
 - 目标文件必须不存在。已存在时命令失败且不覆盖；写入失败时删除本次已写入的文件，不留半截证书。
 - 导出不写审计日志，也不改变 CA 数据。
@@ -368,7 +368,7 @@ Verification successful.
 - `integrity.json` 中根/中间证书、根密钥密文、中间私钥、元数据、吊销列表的 SHA-256 和大小；
 - 根证书自签名；中间证书由根证书签名；根/中间均为 CA；证书时间有效；
 - 中间私钥与中间证书公钥匹配；
-- 每个已签发证书的 SHA-256、序列号、由中间 CA 签名与未过期；`key_source` 为 `csr` 的证书私钥在申请方手里，本机没有可匹配的私钥，历史 `ca` 记录则继续校验本地 `.key` 与证书的匹配；
+- 每个已签发证书的 SHA-256、序列号、由中间 CA 签名与未过期；终端私钥不在本机，不参与本地匹配；
 - 吊销列表只引用已签发序列号且无重复；
 - 私有文件权限无 group/other 访问；
 - 审计 JSONL 的 SHA-256 链、`time_source=system_clock`、时间戳有序且不在未来。

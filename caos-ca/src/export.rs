@@ -195,7 +195,9 @@ mod tests {
             &temp.path().join(format!("{cn}.crt")),
         )
         .expect("sign the certificate signing request");
-        assert!(!store::issued_key_path(config, &outcome.serial).exists());
+        assert!(!store::issued_cert_path(config, &outcome.serial)
+            .with_extension("key")
+            .exists());
         outcome.serial
     }
 
@@ -280,7 +282,9 @@ mod tests {
         );
         assert_eq!(mode_of(&destination), 0o644);
         assert!(!destination.with_extension("key").exists());
-        assert!(!store::issued_key_path(&ca.config, &ca.active_serial).exists());
+        assert!(!store::issued_cert_path(&ca.config, &ca.active_serial)
+            .with_extension("key")
+            .exists());
 
         // Exporting neither writes a private key nor touches the audit chain.
         let audit = fs::read_to_string(ca.config.audit_file()).expect("read audit log");
@@ -299,7 +303,9 @@ mod tests {
             &ca.temp.path().join("requester.crt"),
         )
         .expect("sign the CSR");
-        assert!(!store::issued_key_path(&ca.config, &signed.serial).exists());
+        assert!(!store::issued_cert_path(&ca.config, &signed.serial)
+            .with_extension("key")
+            .exists());
 
         let destination = ca.temp.path().join("csr-certificate.crt");
         let outcome = export_certificate(

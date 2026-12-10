@@ -14,7 +14,7 @@ use crate::clock::ensure_reasonable_clock;
 use crate::config::Config;
 use crate::crypto::validate_envelope;
 use crate::error::{Error, Result};
-use crate::store::{self, KeySource};
+use crate::store;
 use crate::util::{
     normalize_serial, read_public_file, require_private_mode, serial_hex, sha256_file,
 };
@@ -181,19 +181,6 @@ pub fn verify(config: &Config, now: OffsetDateTime) -> Result<VerifyReport> {
             )));
         }
         check_certificate_time(&certificate, &format!("issued certificate {serial}"))?;
-        if issued.key_source == KeySource::Csr {
-            // The requester keeps the private key; there is nothing local to
-            // match.  Hash, serial, signature and validity are still checked.
-            continue;
-        }
-        let key_path = store::issued_key_path(config, &serial);
-        require_private_mode(&key_path)?;
-        let leaf_key = store::read_secret_file(&key_path)?;
-        check_private_key_matches_certificate(
-            leaf_key.as_slice(),
-            &certificate,
-            &format!("issued certificate {serial}"),
-        )?;
     }
 
     let mut revoked_serials = HashSet::new();
@@ -299,7 +286,9 @@ mod tests {
             &temp.path().join(format!("{cn}.crt")),
         )
         .expect("sign the certificate signing request");
-        assert!(!store::issued_key_path(config, &outcome.serial).exists());
+        assert!(!store::issued_cert_path(config, &outcome.serial)
+            .with_extension("key")
+            .exists());
         outcome.serial
     }
 
@@ -393,7 +382,9 @@ mod tests {
             &ca.config.runtime_dir.join("requester.crt"),
         )
         .expect("sign the CSR");
-        assert!(!store::issued_key_path(&ca.config, &signed.serial).exists());
+        assert!(!store::issued_cert_path(&ca.config, &signed.serial)
+            .with_extension("key")
+            .exists());
 
         let report = verify(&ca.config, OffsetDateTime::now_utc())
             .expect("a CSR-signed certificate verifies without a local private key");

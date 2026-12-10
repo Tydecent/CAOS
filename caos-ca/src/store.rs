@@ -38,19 +38,15 @@ pub struct IssuedCertificate {
     pub not_after: String,
     pub issued_at: String,
     pub certificate_sha256: String,
-    /// Where the private key of this certificate lives.  Records written before
-    /// this field existed are read as `ca`.
-    #[serde(default)]
+    /// Who holds the private key.  Always `csr`: this CA never handles
+    /// end-entity private keys.
     pub key_source: KeySource,
 }
 
 /// Who holds the private key of an issued certificate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum KeySource {
-    /// The CA generated the key pair; `issued/<serial>.key` holds the private key.
-    #[default]
-    Ca,
     /// The key pair belongs to the requester; the CA never saw the private key.
     Csr,
 }
@@ -58,7 +54,6 @@ pub enum KeySource {
 impl fmt::Display for KeySource {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::Ca => "ca",
             Self::Csr => "csr",
         })
     }
@@ -360,10 +355,6 @@ pub fn read_secret_file(path: &Path) -> Result<SecretVec> {
 
 pub fn issued_cert_path(config: &Config, serial: &str) -> PathBuf {
     config.issued_dir().join(format!("{serial}.crt"))
-}
-
-pub fn issued_key_path(config: &Config, serial: &str) -> PathBuf {
-    config.issued_dir().join(format!("{serial}.key"))
 }
 
 pub fn all_known_serials(metadata: &CaMetadata, revocations: &RevocationList) -> HashSet<String> {

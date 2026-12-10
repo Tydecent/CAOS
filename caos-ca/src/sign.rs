@@ -357,7 +357,9 @@ mod tests {
         assert_eq!(outcome.certificate, destination);
         assert!(destination.is_file());
         assert!(outcome.stored_certificate.is_file());
-        assert!(!store::issued_key_path(&ca.config, &outcome.serial).exists());
+        assert!(!store::issued_cert_path(&ca.config, &outcome.serial)
+            .with_extension("key")
+            .exists());
 
         let metadata = store::load_metadata(&ca.config).expect("load metadata");
         let record = metadata
